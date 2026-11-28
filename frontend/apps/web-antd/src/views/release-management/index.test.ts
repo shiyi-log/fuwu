@@ -114,6 +114,21 @@ describe('发行页面自动同步', () => {
     expect(host.textContent).toContain('publish');
     expect(host.textContent).not.toContain('发行数据加载失败，请确认后端服务和访问权限已配置。');
   });
+  it.each([false, true])('shows a missing manifest in the GitHub Release card (publish permission: %s)', async (canPublish) => {
+    route.meta.projectId = 'shop';
+    route.meta.projectName = 'Shop';
+    permissions.value = canPublish
+      ? ['release.storage.read', 'release.storage.publish']
+      : ['release.storage.read'];
+    const check = canPublish ? api.syncLatestGitHubReleaseApi : api.getLatestGitHubReleaseApi;
+    check.mockRejectedValue({ status: 422, serverCode: 'remote_manifest_missing' });
+
+    await mount();
+
+    expect(host.textContent).toContain('检查失败');
+    expect(host.textContent).toContain('最新 Release 缺少 manifest.json。');
+    expect(messages.error).not.toHaveBeenCalled();
+  });
   it('shows a content conflict without a success message or publication retry', async () => {
     api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' }); await mount();
     expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，自动发布已停止');

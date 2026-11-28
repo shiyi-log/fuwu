@@ -86,12 +86,17 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   // 通用的错误处理,如果没有进入上面的错误处理逻辑，就会进入这里
   client.addResponseInterceptor(
     errorMessageResponseInterceptor((msg: string, error) => {
-      // The interceptor receives the original Axios error.  Only use its
-      // bounded HTTP status here; response bodies and request config may carry
-      // credentials or other user data.
       const status = error?.response?.status;
       if (status === 401) {
         // Authentication handling already redirects or refreshes the session.
+        return;
+      }
+      const { method, url } = error?.config ?? {};
+      if (
+        (method === 'get' && url === '/release-storage/latest') ||
+        (method === 'post' && url === '/release-storage/sync-latest')
+      ) {
+        // The release page already presents these errors in its own context.
         return;
       }
       if (
