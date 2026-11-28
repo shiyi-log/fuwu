@@ -42,7 +42,7 @@ ROLE_CATALOG = {
     "viewer": {"name": "只读用户", "permissions": ["release.storage.read"]},
 }
 SESSION_PREFIX = "fuwu-account-v1."
-SESSION_LIFETIME_SECONDS = 3600
+SESSION_LIFETIME_SECONDS = 48 * 60 * 60
 PASSWORD_MIN_LENGTH = 12
 PASSWORD_MAX_LENGTH = 256
 LOGIN_WINDOW_SECONDS = 300
