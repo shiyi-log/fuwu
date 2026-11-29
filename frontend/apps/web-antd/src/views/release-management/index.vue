@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { Ref } from 'vue';
+
 import type {
   LatestGitHubRelease,
   ReleaseAuditRecord,
@@ -24,7 +26,6 @@ import {
   Progress,
   Select,
   Space,
-  Spin,
   Table,
   Tag,
 } from 'ant-design-vue';
@@ -49,6 +50,10 @@ const versionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)
 const stagingRefPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const loading = ref(false);
+const releaseLoading = ref(false);
+const objectHeadLoading = ref(false);
+const auditLoading = ref(false);
+const storageLoading = ref(false);
 const submitting = ref(false);
 const errorMessage = ref('');
 const releases = ref<ReleaseRecord[]>([]);
@@ -258,34 +263,49 @@ async function loadData() {
   const revision = ++loadRevision;
   const project = selectedProject.value;
   const channel = selectedChannel.value;
-  if (!project) return;
-  loading.value = true;
   errorMessage.value = '';
+  objectHeadLoading.value = false;
+  loading.value = Boolean(project);
+  releaseLoading.value = loading.value;
+  storageLoading.value = loading.value;
+  auditLoading.value = loading.value;
+  if (!project) return;
+
+  async function loadPanel<T>(request: Promise<T>, label: string, pending: Ref<boolean>, update: (value: T) => void) {
+    try {
+      const value = await request;
+      if (revision === loadRevision) update(value);
+    } catch (error) {
+      if (revision === loadRevision) {
+        errorMessage.value = [errorMessage.value, describeLoadFailure(label, error)].filter(Boolean).join('；');
+      }
+    } finally {
+      if (revision === loadRevision) pending.value = false;
+    }
+  }
+
   try {
-    const results = await Promise.allSettled([
-      getReleaseListApi(project, channel),
-      getReleaseStorageStatusApi(project, channel),
-      getReleaseAuditApi(project, channel),
+    await Promise.all([
+      loadPanel(getReleaseListApi(project, channel, false), '版本清单', releaseLoading, (items) => {
+        releases.value = items;
+        if (items.some((item) => item.id && !item.head_status)) {
+          objectHeadLoading.value = true;
+          void loadPanel(getReleaseListApi(project, channel), '对象 HEAD', objectHeadLoading, (checked) => {
+            const statuses = new Map(checked.map(({ id, head_status }) => [id, head_status]));
+            releases.value = releases.value.map((item) => ({
+              ...item,
+              head_status: statuses.get(item.id) ?? item.head_status,
+            }));
+          });
+        }
+      }),
+      loadPanel(getReleaseStorageStatusApi(project, channel), '存储状态', storageLoading, (result) => {
+        storage.value = result || {};
+      }),
+      loadPanel(getReleaseAuditApi(project, channel), '审计记录', auditLoading, (items) => {
+        audits.value = items;
+      }),
     ]);
-    if (revision !== loadRevision) return;
-    const failures: string[] = [];
-    const [releaseResult, storageResult, auditResult] = results;
-    if (releaseResult.status === 'fulfilled') {
-      releases.value = releaseResult.value;
-    } else {
-      failures.push(describeLoadFailure('版本清单', releaseResult.reason));
-    }
-    if (storageResult.status === 'fulfilled') {
-      storage.value = storageResult.value || {};
-    } else {
-      failures.push(describeLoadFailure('存储状态', storageResult.reason));
-    }
-    if (auditResult.status === 'fulfilled') {
-      audits.value = auditResult.value;
-    } else {
-      failures.push(describeLoadFailure('审计记录', auditResult.reason));
-    }
-    errorMessage.value = failures.join('；');
   } finally {
     if (revision === loadRevision) loading.value = false;
   }
@@ -645,16 +665,16 @@ onUnmounted(() => {
       <Space v-if="canPublish"><Button @click="showRemoteModal">按 Tag 获取 Release</Button><Button type="primary" @click="showPublishModal">发布版本</Button></Space>
     </div>
 
-    <Spin :spinning="loading">
+    <div>
       <div class="grid grid-cols-1 gap-4 xl:grid-cols-4">
-        <Card title="对象存储状态"><Tag :color="reachabilityColor">{{ reachabilityLabel }}</Tag><div class="mt-3 text-sm text-gray-500">{{ storage.provider || '—' }} / {{ storage.prefix || 'releases' }}</div><div class="mt-1 text-xs text-gray-400">{{ storage.bucket || 'Bucket 未返回' }} · {{ storage.region || '区域未返回' }}</div><div class="mt-1 text-xs text-gray-400">连通性检查：{{ formatDate(connectivityCheckedAt) }}</div></Card>
+        <Card :loading="storageLoading" title="对象存储状态"><Tag :color="reachabilityColor">{{ reachabilityLabel }}</Tag><div class="mt-3 text-sm text-gray-500">{{ storage.provider || '—' }} / {{ storage.prefix || 'releases' }}</div><div class="mt-1 text-xs text-gray-400">{{ storage.bucket || 'Bucket 未返回' }} · {{ storage.region || '区域未返回' }}</div><div class="mt-1 text-xs text-gray-400">连通性检查：{{ formatDate(connectivityCheckedAt) }}</div></Card>
         <Card title="当前项目"><div class="text-xl font-semibold">{{ projectLabel(selectedProject) }}</div><div class="text-xs text-gray-400">{{ selectedProject }} / {{ selectedChannel }}</div></Card>
-        <Card title="版本数"><div class="text-3xl font-semibold">{{ storage.releases ?? releases.length }}</div><div class="text-xs text-gray-400">immutable 记录</div></Card>
-        <Card title="审计记录"><div class="text-3xl font-semibold">{{ audits.length }}</div><div class="text-xs text-gray-400">发布、校验与回滚</div></Card>
+        <Card title="版本数"><div class="text-3xl font-semibold">{{ storage.releases ?? (releaseLoading ? '—' : releases.length) }}</div><div class="text-xs text-gray-400">immutable 记录</div></Card>
+        <Card title="审计记录"><div class="text-3xl font-semibold">{{ auditLoading ? '—' : audits.length }}</div><div class="text-xs text-gray-400">发布、校验与回滚</div></Card>
       </div>
 
       <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card v-for="item in jobs" :key="item.operation" :title="`${item.title}任务`">
+        <Card v-for="item in jobs" :key="item.operation" :loading="storageLoading" :title="`${item.title}任务`">
           <Tag :color="statusColor(item.job?.status)">{{ item.job?.status || '尚无任务' }}</Tag>
           <Progress v-if="item.job" class="mt-3" :percent="progressPercent(item.job.progress)" :status="item.job.status === 'failed' ? 'exception' : 'normal'" />
           <div class="mt-2 break-all font-mono text-xs text-gray-500">{{ item.job?.requestId || '—' }}</div>
@@ -679,7 +699,7 @@ onUnmounted(() => {
       </Card>
 
       <Card class="mt-4" title="版本清单">
-        <Table :columns="releaseColumns" :data-source="filteredReleases" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
+        <Table :columns="releaseColumns" :data-source="filteredReleases" :loading="releaseLoading" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'project'">{{ projectLabel(releaseProject(asRelease(record))) }}</template>
             <template v-else-if="column.key === 'channel'"><Tag :color="record.channel === 'stable' ? 'blue' : 'gold'">{{ record.channel }}</Tag></template>
@@ -687,7 +707,7 @@ onUnmounted(() => {
             <template v-else-if="column.key === 'revision'"><span :title="record.revision" class="font-mono text-xs">{{ record.revision?.slice(0, 12) || '—' }}</span></template>
             <template v-else-if="column.key === 'digest'"><span :title="releaseDigest(asRelease(record))" class="font-mono text-xs">{{ releaseDigest(asRelease(record)).slice(0, 16) }}</span></template>
             <template v-else-if="column.key === 'size'"><div v-for="artifact in asRelease(record).artifacts" :key="artifact.key" class="text-xs">{{ artifact.name }}：{{ formatBytes(artifact.size) }}</div><span v-if="!asRelease(record).artifacts?.length">{{ formatBytes(record.size) }}</span></template>
-            <template v-else-if="column.key === 'head_status'"><Tag :color="statusColor(record.head_status)">{{ record.head_status || '未返回' }}</Tag></template>
+            <template v-else-if="column.key === 'head_status'"><Tag :color="statusColor(record.head_status)">{{ record.head_status || (objectHeadLoading ? '检查中' : '未检查') }}</Tag></template>
             <template v-else-if="column.key === 'published_at'">{{ formatDate(record.published_at) }}</template>
             <template v-else-if="column.key === 'actions'"><Button v-if="canRollback" danger size="small" @click="showRollbackModal(asRelease(record))">回滚到此版本</Button></template>
           </template>
@@ -695,7 +715,7 @@ onUnmounted(() => {
       </Card>
 
       <Card class="mt-4" title="发布 / 校验 / 回滚审计">
-        <Table :columns="auditColumns" :data-source="audits" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
+        <Table :columns="auditColumns" :data-source="audits" :loading="auditLoading" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'created_at'">{{ formatDate(record.created_at) }}</template>
             <template v-else-if="column.key === 'project'">{{ projectLabel(record.project || record.project_id) }} / {{ record.channel || '—' }}</template>
@@ -707,7 +727,7 @@ onUnmounted(() => {
           </template>
         </Table>
       </Card>
-    </Spin>
+    </div>
 
     <Modal v-model:open="publishOpen" :confirm-loading="submitting" ok-text="提交发布任务" title="提交发行发布" @ok="submitPublish">
       <Alert class="mb-4" message="只允许提交受保护 staging 引用；控制台不会接收任意本地路径或云凭据。" show-icon type="info" />

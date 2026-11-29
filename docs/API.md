@@ -119,7 +119,7 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 在线安装只在宿主已按部署说明创建受保护的 `releases/`、`current` 版本链接和 `fuwu-server.service` 后可用。worker 固定读取正式 GitHub Release 的 `fuwu-update-X.Y.Z.tar.gz` 与 `SHA256SUMS`，核对 GitHub 资产大小、摘要、归档清单和版本/tag 元数据，再通过 SQLite backup API 创建一致性快照；随后在不可变版本目录准备依赖、原子切换 `current`、重启服务并要求 `/healthz` 返回目标版本。切换后的启动或健康检查失败时会原子恢复旧版本并重新验证健康。切换前的下载或安装失败会保留当前运行版本。应用回滚不删除 SQLite 数据，也不回滚数据库结构；未来若增加非向后兼容的数据迁移，必须另行设计迁移回滚契约。
 
-`GET /api/releases` 支持可选 `project` 和 `channel` 查询参数，发行记录字段使用实际 JSON 命名：`project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入；各制品另有独立 `sha256`。
+`GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，通过对象存储 HEAD 检查 manifest 和制品，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
 
 `GET /api/release-storage/status` 支持相同查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 

@@ -223,10 +223,13 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             channel = validate_channel(query["channel"]) if query.get("channel") else None
             scope = rbac.project_scope(authorization)
             if path == "/api/releases":
+                verify_objects = query.get("verifyObjects", "true")
+                if verify_objects not in {"true", "false"}:
+                    raise ReleaseError("invalid_verify_objects", "verifyObjects must be true or false", 422)
                 if project_id or scope is None:
-                    items = service.releases(project_id, channel)
+                    items = service.releases(project_id, channel, verify_objects=verify_objects == "true")
                 else:
-                    items = [item for project in scope for item in service.releases(project, channel)]
+                    items = [item for project in scope for item in service.releases(project, channel, verify_objects=verify_objects == "true")]
                 response = {"items": items}
             elif path.endswith("/status"):
                 response = _scoped_status(service, scope, project_id, channel)

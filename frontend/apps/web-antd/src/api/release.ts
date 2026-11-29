@@ -112,11 +112,11 @@ export async function getReleaseProjectsApi() {
   return asList(response);
 }
 
-export async function getReleaseListApi(project: string, channel: string) {
+export async function getReleaseListApi(project: string, channel: string, verifyObjects = true) {
   const response = await requestClient.get<ReleaseCollection<ReleaseRecord> | ReleaseRecord[]>(
     '/releases',
     {
-      params: { project, channel },
+      params: verifyObjects ? { project, channel } : { project, channel, verifyObjects: 'false' },
       responseReturn: 'body',
     },
   );

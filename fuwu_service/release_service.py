@@ -716,7 +716,8 @@ class ReleaseService:
             },
         }
 
-    def releases(self, project_id: str | None = None, channel: str | None = None) -> list[dict[str, Any]]:
+    def releases(self, project_id: str | None = None, channel: str | None = None, *,
+                 verify_objects: bool = True) -> list[dict[str, Any]]:
         if project_id is not None:
             project_id = project_value(validate_project_id, project_id)
         if channel is not None:
@@ -727,33 +728,34 @@ class ReleaseService:
             for release in records
         ]
 
-        def verify_heads(item: tuple[Mapping[str, Any], list[Mapping[str, Any]]]) -> str:
-            release, artifacts = item
+        release_keys = [
+            [release["manifest_key"], *(artifact["object_key"] for artifact in artifacts)]
+            for release, artifacts in release_artifacts
+        ]
 
-            def head(key: str) -> None:
+        def verify_head(key: str) -> bool:
+            try:
                 if isinstance(self.store, S3ObjectStore):
                     self.store.head_object(key, timeout=2.0)
                 else:
                     self.store.head_object(key)
-
-            try:
-                head(release["manifest_key"])
-                for artifact in artifacts:
-                    head(artifact["object_key"])
             except ReleaseError:
-                return "unverified"
-            return "verified"
+                return False
+            return True
 
-        if release_artifacts:
-            with ThreadPoolExecutor(max_workers=min(16, len(release_artifacts))) as executor:
-                head_statuses = list(executor.map(verify_heads, release_artifacts))
-        else:
-            head_statuses = []
+        unique_keys = dict.fromkeys(key for keys in release_keys for key in keys)
+        head_results: dict[str, bool] = {}
+        if verify_objects and unique_keys:
+            with ThreadPoolExecutor(max_workers=min(16, len(unique_keys))) as executor:
+                head_results = dict(zip(unique_keys, executor.map(verify_head, unique_keys), strict=True))
 
         result = []
-        for (release, artifacts), head_status in zip(release_artifacts, head_statuses, strict=True):
+        for (release, artifacts), keys in zip(release_artifacts, release_keys, strict=True):
             latest = self.repository.get_latest(release["project_id"], release["channel"])
-            result.append({**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "objectHeadStatus": head_status, "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]})
+            item = {**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]}
+            if verify_objects:
+                item["objectHeadStatus"] = "verified" if all(head_results[key] for key in keys) else "unverified"
+            result.append(item)
         return result
 
     def _job_summary(self, event_type: str, project_id: str | None = None, channel: str | None = None) -> dict[str, Any]:

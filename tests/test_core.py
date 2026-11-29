@@ -5,7 +5,6 @@ import json
 import os
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,38 +170,29 @@ class ReleaseServiceTests(unittest.TestCase):
             service.publish({"project": "fuwu", "version": "0.0.1", "channel": "stable", "staging_ref": self.make_job()}, actor="admin", request_id="req-fail")
         self.assertIsNone(self.repo.get_latest("fuwu", "stable"))
 
-    def test_release_list_verifies_object_heads_concurrently(self) -> None:
+    def test_release_list_verifies_objects_from_the_same_release_concurrently(self) -> None:
         class ConcurrentStore(MemoryObjectStore):
             def __init__(self):
                 super().__init__()
-                self.lock = threading.Lock()
-                self.active = 0
-                self.max_active = 0
+                self.head_barrier = None
 
             def head_object(self, key, *, public=False):
-                with self.lock:
-                    self.active += 1
-                    self.max_active = max(self.max_active, self.active)
-                try:
-                    time.sleep(0.01)
-                    return super().head_object(key, public=public)
-                finally:
-                    with self.lock:
-                        self.active -= 1
+                if self.head_barrier is not None and key.endswith(("/manifest.json", "/fuwu.whl")):
+                    self.head_barrier.wait(timeout=2)
+                return super().head_object(key, public=public)
 
         store = ConcurrentStore()
         service = ReleaseService(self.repo, store, staging_dir=self.staging)
-        for index in range(4):
-            name = f"job-{index}"
-            version = f"0.0.{index + 1}"
-            service.publish({"project": "fuwu", "version": version, "channel": "stable", "staging_ref": self.make_job(name, version=version)}, actor="admin", request_id=f"req-{index}")
-        store.max_active = 0
+        service.publish({"project": "fuwu", "version": "0.0.1", "channel": "stable", "staging_ref": self.make_job()}, actor="admin", request_id="req-list")
+        store.head_barrier = threading.Barrier(2)
 
         releases = service.releases("fuwu", "stable")
 
-        self.assertEqual(len(releases), 4)
-        self.assertTrue(all(release["objectHeadStatus"] == "verified" for release in releases))
-        self.assertGreater(store.max_active, 1)
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(releases[0]["objectHeadStatus"], "verified")
+
+        del store.objects["releases/fuwu/v0.0.1/fuwu.whl"]
+        self.assertEqual(service.releases("fuwu", "stable")[0]["objectHeadStatus"], "unverified")
 
     def test_release_worker_runs_same_service_contract(self) -> None:
         worker = ReleaseWorker(self.service)

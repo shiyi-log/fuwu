@@ -114,6 +114,34 @@ describe('发行页面自动同步', () => {
     expect(host.textContent).toContain('publish');
     expect(host.textContent).not.toContain('发行数据加载失败，请确认后端服务和访问权限已配置。');
   });
+  it('renders each section as it arrives and fills object checks after the version list', async () => {
+    const record = { id: 'release-1', project_id: 'heyue', version: '1.2.3', channel: 'stable' };
+    const metadata = deferred<(typeof record)[]>();
+    const checked = deferred<(typeof record & { head_status: string })[]>();
+    api.getReleaseListApi.mockReturnValueOnce(metadata.promise).mockReturnValueOnce(checked.promise);
+    api.getReleaseStorageStatusApi.mockResolvedValue({ provider: 'S3ObjectStore', releases: 4, reachable: true });
+    api.getReleaseAuditApi.mockResolvedValue([{ id: 'audit-1', action: 'publish', project: 'heyue' }]);
+    permissions.value = ['release.storage.read'];
+
+    await mount();
+
+    expect(host.textContent).toContain('S3ObjectStore');
+    expect(host.textContent).toContain('publish');
+    expect(host.textContent).toContain('4immutable 记录');
+
+    expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable', false);
+    metadata.resolve([record]);
+    await flush();
+
+    expect(host.querySelector('pre')?.textContent).toContain('1.2.3');
+    expect(host.querySelector('pre')?.textContent).not.toContain('verified');
+    expect(api.getReleaseListApi).toHaveBeenLastCalledWith('heyue', 'stable');
+
+    checked.resolve([{ ...record, head_status: 'verified' }]);
+    await flush();
+
+    expect(host.querySelector('pre')?.textContent).toContain('verified');
+  });
   it('shows a content conflict without a success message or publication retry', async () => {
     api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' }); await mount();
     expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，自动发布已停止');

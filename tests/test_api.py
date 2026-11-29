@@ -52,7 +52,19 @@ class DjangoApiTests(unittest.TestCase):
         self.assertEqual(response.json()["job"]["progress"], 100)
         releases = self.client.get("/api/releases?project=sample-app", HTTP_AUTHORIZATION="Bearer reader")
         self.assertEqual(releases.status_code, 200)
-        self.assertTrue(releases.json()["items"][0]["latest"])
+        item = releases.json()["items"][0]
+        self.assertTrue(item["latest"])
+        self.assertEqual(item["objectHeadStatus"], "verified")
+
+        with patch.object(views.get_service().store, "head_object") as head:
+            metadata = self.client.get("/api/releases?project=sample-app&verifyObjects=false", HTTP_AUTHORIZATION="Bearer reader")
+            head.assert_not_called()
+        self.assertEqual(metadata.status_code, 200)
+        self.assertEqual(metadata.json()["items"], [{key: value for key, value in item.items() if key != "objectHeadStatus"}])
+
+        invalid = self.client.get("/api/releases?project=sample-app&verifyObjects=invalid", HTTP_AUTHORIZATION="Bearer reader")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["code"], "invalid_verify_objects")
 
     def test_storage_settings_route_is_registered_in_django(self) -> None:
         response = self.client.patch(
