@@ -82,6 +82,7 @@ Compose 可启动 MySQL 与 Redis 服务，但当前业务数据仍保存在 SQL
 ## 文档
 
 - [项目台账](PROJECT_LEDGER.md)
+- [其他项目接入 Fuwu](docs/API.md#其他项目接入-fuwu) - CI 认证、发布、查版本和下载安装包
 - [API 接口文档](docs/API.md)
 - [SMTP 配置指南](docs/SMTP_GUIDE.md) - 邮箱验证码找回密码配置
 - [Heyue 匿名安装与源码归档说明](docs/HEYUE_BUILD_INSTRUCTIONS.md)

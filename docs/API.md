@@ -1,6 +1,130 @@
 # API 接口文档
 
-本文描述 fuwu 的通用管理 HTTP 接口。请求和响应使用 UTF-8 JSON；基础路径为 `/`。服务默认由轻量 HTTP 入口提供，也可通过 Django 适配器运行相同的接口与领域逻辑。
+本文介绍 Fuwu 的项目管理、发行发布和匿名下载 HTTP 接口。管理接口的请求和响应使用 UTF-8 JSON。服务默认由轻量 HTTP 入口提供，也可通过 Django 适配器运行。
+
+## 其他项目接入 Fuwu
+
+以 GitHub 仓库 `example-org/my-app` 和 Fuwu 项目 ID `my-app` 为例。以下示例使用 Bash、`curl`、`jq`、`git` 和 `shasum`。请替换为实际的 HTTPS 部署地址、项目 ID 和仓库。
+
+```bash
+set -euo pipefail
+FUWU_BASE='https://fuwu.example.com'
+FUWU_PROJECT='my-app'
+FUWU_REPOSITORY='example-org/my-app'
+DOWNLOAD_BASE="$FUWU_BASE/api/downloads/$FUWU_PROJECT"
+```
+
+请先在 Fuwu 登记并启用项目，绑定对应的 GitHub 仓库，并配置对象存储。给项目 CI 分配一个仅授权目标项目的发行管理员（`release-manager`）账号。私有仓库的读取凭据由 Fuwu 管理员在系统设置中配置 GitHub PAT。
+
+### CI 认证
+
+将 `FUWU_USERNAME` 和 `FUWU_PASSWORD` 作为 CI 保密环境变量注入。登录接口返回 `data.accessToken` 和 `data.expiresAt`，账号会话有效期为 48 小时。发布请求使用 `Authorization: Bearer <accessToken>`，需要 `release.storage.publish` 和目标项目权限。安装器的查版本和下载请求可以匿名发送。
+
+```bash
+: "${FUWU_USERNAME:?请设置 FUWU_USERNAME}" "${FUWU_PASSWORD:?请设置 FUWU_PASSWORD}"
+FUWU_ACCESS_TOKEN=$(
+  jq -nc '{username: env.FUWU_USERNAME, password: env.FUWU_PASSWORD}' |
+    curl -fsS --proto '=https' -H 'Content-Type: application/json' \
+      --data-binary @- "$FUWU_BASE/api/auth/login" |
+    jq -er 'select(.code == 0) | .data.accessToken | strings | select(length > 0)'
+)
+```
+
+### 发布稳定版
+
+假设当前目录已有构建产物 `my-app-1.2.3.tar.gz`，且本地已有指向构建提交的标签 `v1.2.3`。从实际制品生成校验文件和 v1 清单。`assets` 可以包含 `python` 或 `docker` 制品，文件名须与上传到 GitHub Release 的资产名一致。
+
+```bash
+VERSION='1.2.3'
+TAG="v$VERSION"
+ARCHIVE="my-app-$VERSION.tar.gz"
+REVISION=$(git rev-parse "$TAG^{commit}")
+SIZE=$(wc -c < "$ARCHIVE" | tr -d '[:space:]')
+shasum -a 256 "$ARCHIVE" > SHA256SUMS
+SHA256=$(awk 'NR == 1 {print $1}' SHA256SUMS)
+
+jq -n --arg repository "$FUWU_REPOSITORY" --arg version "$VERSION" \
+  --arg tag "$TAG" --arg revision "$REVISION" --arg archive "$ARCHIVE" \
+  --argjson size "$SIZE" --arg sha256 "$SHA256" '{
+    schemaVersion: 1, repository: $repository, version: $version,
+    tag: $tag, revision: $revision, releaseId: ($repository + "@" + $tag),
+    draft: false, prerelease: false,
+    assets: {python: [{path: $archive, size: $size, sha256: $sha256}]}
+  }' > manifest.json
+```
+
+将安装包、`manifest.json` 和 `SHA256SUMS` 一起上传为 GitHub Release 的资产，确认 Release 已正式发布，再调用 Fuwu 同步。Fuwu 从绑定仓库选择最新正式 Release，校验文件并发布到 `stable`。CI 需要指定标签时，使用[远端暂存接口](#远端-release-staging)传入标签，随后调用 `/api/release-storage/publish`。
+
+```bash
+printf 'Authorization: Bearer %s\n' "$FUWU_ACCESS_TOKEN" |
+  curl --fail-with-body -sS --proto '=https' --header @- \
+    -H 'Content-Type: application/json' \
+    --data-binary "$(jq -nc --arg project "$FUWU_PROJECT" '{project: $project, channel: "stable"}')" \
+    "$FUWU_BASE/api/release-storage/sync-latest"
+```
+
+| HTTP 状态 | 响应字段 | 含义 |
+| --- | --- | --- |
+| `201` | `status: published` | 已发布并更新稳定版指针 |
+| `200` | `status: already_published` | 同一发行已经存在，指针维持原值 |
+| `200` | `status: current_newer` | 现有稳定版更新，指针维持原值 |
+| `409` | `code: release_conflict` | 相同版本对应不同发行内容 |
+
+`401 unauthorized` 时重新登录获取会话。`403 forbidden` 时核对账号的发布权限和项目范围。CI 可读取下方的 `stable/latest.json` 确认安装器实际会获得的版本。
+
+### 匿名查询版本
+
+`latest.json` 返回当前稳定版指针和 `manifestSha256`。`versions.json` 返回已发布的稳定版列表，按数字版本降序排列。检查当前稳定版时使用指针，历史版本列表用于选择指定版本。
+
+```bash
+LATEST=$(curl -fsS --proto '=https' "$DOWNLOAD_BASE/stable/latest.json")
+jq '{version, manifestSha256}' <<< "$LATEST"
+
+VERSIONS=$(curl -fsS --proto '=https' "$DOWNLOAD_BASE/versions.json")
+jq -r '.versions[].version' <<< "$VERSIONS"
+```
+
+### 下载并校验安装包
+
+下载最新稳定版时使用当前指针。
+
+```bash
+RELEASE="$LATEST"
+```
+
+下载指定版本时，从版本列表选择对应条目。
+
+```bash
+RELEASE=$(jq -ce --arg version '1.2.3' '.versions[] | select(.version == $version)' <<< "$VERSIONS")
+```
+
+从所选条目读取版本和清单摘要，再下载该版本的清单和安装包。示例按前面的命名规则选择 Python 安装包。Docker 项目可按自己的文件名从 `assets.docker` 选择对应制品。
+
+```bash
+(
+  VERSION=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$RELEASE")
+  MANIFEST_SHA256=$(jq -er '.manifestSha256 | select(test("^[0-9a-f]{64}$"))' <<< "$RELEASE")
+  ARCHIVE="my-app-$VERSION.tar.gz"
+  WORK_DIR=$(mktemp -d .fuwu-download.XXXXXX)
+  trap 'rm -rf -- "$WORK_DIR"' EXIT
+
+  curl -fsS --proto '=https' -o "$WORK_DIR/manifest.json" "$DOWNLOAD_BASE/$VERSION/manifest.json"
+  printf '%s  %s\n' "$MANIFEST_SHA256" "$WORK_DIR/manifest.json" | shasum -a 256 -c -
+
+  ARCHIVE_SHA256=$(jq -er --arg project "$FUWU_PROJECT" --arg version "$VERSION" --arg archive "$ARCHIVE" '
+    select(.schemaVersion == 1 and .project == $project and .version == $version)
+    | .assets.python
+    | if type == "array" then .[] else . end
+    | select(.name == $archive)
+    | .sha256 | select(test("^[0-9a-f]{64}$"))
+  ' "$WORK_DIR/manifest.json")
+  curl -fsS --proto '=https' -o "$WORK_DIR/$ARCHIVE" "$DOWNLOAD_BASE/$VERSION/$ARCHIVE"
+  printf '%s  %s\n' "$ARCHIVE_SHA256" "$WORK_DIR/$ARCHIVE" | shasum -a 256 -c -
+  mv -- "$WORK_DIR/$ARCHIVE" "./$ARCHIVE"
+)
+```
+
+校验通过后，当前目录中的安装包可交给本项目的安装流程。需要单独取回校验清单时，可请求 `GET /api/downloads/{project}/{version}/SHA256SUMS`。
 
 ## 通用约定
 
@@ -57,6 +181,7 @@
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
 | `GET` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
+| `GET` | `/api/downloads/{project}/versions.json` | 公开；仅列出已发布的 stable 版本 | 200；项目不存在或未启用为 404 |
 | `GET` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
 | `GET`、`HEAD` | `/api/downloads/heyue/bootstrap/install.sh` | 公开；固定 Heyue 匿名安装引导 | 200；资产不可用为 503 |
 | `GET`、`HEAD` | `/api/downloads/heyue/bootstrap.py` | 公开；固定 Heyue Python 安装引导 | 200；资产不可用为 503 |
