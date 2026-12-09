@@ -143,7 +143,9 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 `GET /api/release-storage/latest?project={id}` 使用项目登记的 GitHub 仓库和系统设置中的全局授权，查询 Release 列表并选择最新的 `draft=false`、`prerelease=false` 版本。该只读接口需要 `release.storage.read` 和项目范围。服务端读取并校验该 Release 的 `manifest.json`、仓库绑定、版本和标签后，返回 `repository`、`tag`、`version`、`revision`、`releaseId`、`githubReleaseId`、`publishedAt`、资产名和受限的 v1 manifest 字段。响应不包含下载 URL、授权令牌或上游未定义字段；没有正式 Release 时返回 `remote_release_not_found`。该接口只发现和校验元数据，不创建 staging。
 
-`POST /api/release-storage/sync-latest` 仅接受 `project` 和可选 `channel`（默认为 `stable`），需要 `release.storage.publish` 与项目范围。服务端按登记仓库发现最新正式 GitHub Release；若该版本尚未发布到目标频道且高于当前指针，则自动下载到新建的受保护 staging job，校验 manifest、SHA256SUMS、资产大小和摘要，再走普通 publish 校验并更新 latest 指针。若同一版本和内容已存在则返回 `already_published`；若 Fuwu 当前频道版本较新则返回 `current_newer` 且不降级。相同版本但内容不同会返回 `409 release_conflict`，停止覆盖。响应不包含凭据或下载 URL。该接口是发行管理页的自动同步入口，页面进入时检查，并在打开期间每 5 分钟检查；检查失败不会绕过校验或更新指针。
+`POST /api/release-storage/sync-latest` 仅接受 `project` 和可选 `channel`（默认为 `stable`），需要 `release.storage.publish` 与项目范围。服务端按登记仓库发现最新正式 GitHub Release；若该版本尚未发布到目标频道且高于当前指针，则自动下载到新建的受保护 staging job，校验 manifest、SHA256SUMS、资产大小和摘要，再走普通 publish 校验并更新 latest 指针。若同一版本和内容已存在则返回 `already_published`；若 Fuwu 当前频道版本较新则返回 `current_newer` 且不降级。相同版本但内容不同会返回 `409 release_conflict`，停止覆盖。响应不包含凭据或下载 URL。发行管理页仅在有发布权限的用户点击「立即检查并同步」时调用此接口。
+
+轻量 HTTP 服务 `fuwu-server` 每 5 分钟检查全部启用项目的 GitHub 正式 Release。首次尚无已发布 stable 的项目从最早的正式版本开始；已有 stable 发行记录的项目只处理高于历史最高已发布版本的候选，保留已有的回滚指针。定时同步按数值版本升序逐个暂存、校验、发布到 stable。项目中的某个版本失败时，本轮暂停该项目的后续版本，继续检查其他项目；下一轮从未完成的版本重试。页面读取和调度彼此独立。
 
 ```json
 {"project":"heyue","channel":"stable"}
@@ -151,7 +153,7 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 `POST /api/release-storage/stage-remote` 支持通过全局 GitHub 授权读取私有或公开 Release；未提供 `project` 时使用匿名公开访问。提供 `project` 时，服务端使用系统设置中的全局令牌，并强制仓库与项目绑定一致。服务端根据仓库和标签读取 GitHub Release 元数据，只接受非 draft、非 prerelease 的版本，并将调用方明确列出的根级资产下载到服务端受保护的 staging job。下载优先使用 GitHub Release asset 的 API 地址 `/repos/{owner}/{repo}/releases/assets/{id}`，并以 `Accept: application/octet-stream` 请求；没有 asset `id` 的兼容元数据才使用经过主机校验的 `browser_download_url`。跨主机重定向只允许 GitHub API 或 GitHub 下载域名，并会移除跨主机转发的授权头。请求必须同时提供待发布的 `manifest`；服务端下载并校验远端 `SHA256SUMS` 与 manifest，之后仍须调用普通 publish 接口。普通 staging 响应只包含 job/status 和 staging 引用；该接口不接受任意 URL、请求体凭据或本机路径，也不会更新 `latest.json`。
 
-将 `latest=true` 与 `project`、`staging_ref` 一起提交时，服务端会在同一个 staging 请求中自动执行上述发现、读取 manifest、下载资产和校验步骤，无需客户端提交 `tag`、`assets` 或 `manifest`。成功响应额外包含脱敏的 `release` 摘要；staging 仍须由后续普通 publish 接口提交。发行管理页的自动同步改用 `POST /api/release-storage/sync-latest` 完成 staging 与发布。
+将 `latest=true` 与 `project`、`staging_ref` 一起提交时，服务端会在同一个 staging 请求中自动执行上述发现、读取 manifest、下载资产和校验步骤，无需客户端提交 `tag`、`assets` 或 `manifest`。成功响应额外包含脱敏的 `release` 摘要；staging 仍须由后续普通 publish 接口提交。`POST /api/release-storage/sync-latest` 可手动完成 staging 与发布。
 
 ```json
 {

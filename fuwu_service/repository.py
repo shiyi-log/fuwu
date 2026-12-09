@@ -161,6 +161,13 @@ class SQLiteRepository:
         row = self.conn.execute("SELECT * FROM latest WHERE project_id=? AND channel=?", (project_id, channel)).fetchone()
         return dict(row) if row else None
 
+    def list_published_versions(self, project_id: str, channel: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT version FROM releases WHERE project_id=? AND channel=? AND status='published'",
+            (project_id, channel),
+        )
+        return [row["version"] for row in rows]
+
     def list_releases(self, project_id: str | None = None, channel: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT * FROM releases"
         args: list[Any] = []
