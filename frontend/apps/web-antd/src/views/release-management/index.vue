@@ -7,7 +7,7 @@ import type {
   ReleaseStorageStatus,
 } from '#/api/release';
 
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { useAccess } from '@vben/access';
@@ -181,7 +181,7 @@ const latestSyncMessage = computed(() => {
   if (latestSyncState.value === 'error') return latestSyncError.value;
   if (!latestRelease.value) return '尚未读取上游版本';
   if (latestSyncState.value === 'published') {
-    return `已自动同步 ${latestRelease.value.tag} 到 ${selectedChannel.value}`;
+    return `已同步 ${latestRelease.value.tag} 到 ${selectedChannel.value}`;
   }
   if (latestSyncState.value === 'current_newer') {
     return `Fuwu ${latestSyncMessageCurrentVersion.value} 高于 GitHub ${latestRelease.value.version}，已跳过降级`;
@@ -199,7 +199,7 @@ const latestSyncMessage = computed(() => {
       ? `GitHub ${latestRelease.value.tag} 与当前 ${selectedChannel.value} 版本一致`
       : `GitHub ${latestRelease.value.tag} 与当前版本号相同，但 Revision 不同`;
   }
-  return '自动检查会在进入页面及定期刷新时运行';
+  return '尚未读取上游版本';
 });
 const latestSyncMessageCurrentVersion = computed(() => currentChannelLatest.value?.version || '当前发行');
 const latestSyncColor = computed(() => {
@@ -351,36 +351,35 @@ function latestRequestError(error: unknown) {
     github_authorization_required: '未配置 GitHub 授权，无法读取私有仓库 Release。',
     github_repository_access_denied: 'GitHub 授权账号无权读取项目绑定的仓库。',
     github_token_invalid: 'GitHub 授权已失效，请在系统设置中重新授权。',
-    github_unavailable: 'GitHub 暂时不可用，稍后会自动重试。',
-    remote_asset_missing: '最新 Release 缺少 manifest 声明的资产。',
-    remote_asset_unavailable: '最新 Release 资产下载失败，稍后会自动重试。',
-    remote_checksum_mismatch: 'Release 资产校验失败，自动发布已停止。',
-    remote_checksums_invalid: 'Release 的 SHA256SUMS 格式无效，自动发布已停止。',
-    remote_checksums_missing: '最新 Release 缺少 SHA256SUMS。',
-    remote_manifest_missing: '最新 Release 缺少 manifest.json。',
-    remote_manifest_unavailable: '最新 Release 的 manifest 暂时无法读取。',
+    github_unavailable: 'GitHub 暂时不可用。',
+    remote_asset_missing: 'Release 缺少 manifest 声明的资产。',
+    remote_asset_unavailable: 'Release 资产下载失败。',
+    remote_checksum_mismatch: 'Release 资产校验失败，同步已停止。',
+    remote_checksums_invalid: 'Release 的 SHA256SUMS 格式无效，同步已停止。',
+    remote_checksums_missing: 'Release 缺少 SHA256SUMS。',
+    remote_manifest_missing: 'Release 缺少 manifest.json。',
+    remote_manifest_unavailable: 'Release 的 manifest 暂时无法读取。',
     remote_release_not_found: '绑定仓库尚无正式 Release。',
-    remote_release_unavailable: 'GitHub Release 信息暂时无法读取，稍后会自动重试。',
-    remote_size_mismatch: 'Release 资产大小校验失败，自动发布已停止。',
-    release_conflict: '同一版本在 Fuwu 中存在不同内容，自动发布已停止。',
-    immutable_object_conflict: '对象存储中已存在不同内容的同版本资产，自动发布已停止。',
+    remote_release_unavailable: 'GitHub Release 信息暂时无法读取。',
+    remote_size_mismatch: 'Release 资产大小校验失败，同步已停止。',
+    release_conflict: '同一版本在 Fuwu 中存在不同内容，同步已停止。',
+    immutable_object_conflict: '对象存储中已存在不同内容的同版本资产，同步已停止。',
   };
   if (safeError.serverCode && messages[safeError.serverCode]) {
-    return messages[safeError.serverCode] || '自动读取或发布失败；稍后会自动重试。';
+    return messages[safeError.serverCode] || '读取或同步失败。';
   }
   if (safeError.code === 'ECONNABORTED' || safeError.code === 'ETIMEDOUT' || safeError.status === 504) {
-    return '自动同步超时；页面会在下次检查时确认发布状态。';
+    return '请求超时。可刷新页面查看发布状态。';
   }
   if (safeError.status === 403) return '当前账号没有读取或发布此项目发行的权限。';
-  if (safeError.status === 502) return 'GitHub 或对象存储暂时不可用，稍后会自动重试。';
-  return '自动读取或发布失败；请检查项目仓库、GitHub 授权和对象存储状态。';
+  if (safeError.status === 502) return 'GitHub 或对象存储暂时不可用。';
+  return '读取或同步失败。请检查项目仓库、GitHub 授权和对象存储状态。';
 }
 
 let latestReadRevision = 0;
 let latestRefreshQueued = false;
 let latestPageDisposed = false;
-let latestCheckTimer: ReturnType<typeof setInterval> | undefined;
-async function refreshLatestRelease() {
+async function refreshLatestRelease(action: 'read' | 'sync') {
   const project = selectedProject.value;
   if (latestPageDisposed || !project || !canReadLatest.value) return;
   if (latestSyncPending.value) {
@@ -394,13 +393,13 @@ async function refreshLatestRelease() {
   latestSyncState.value = 'loading';
   latestSyncError.value = '';
   try {
-    if (canPublish.value) {
+    if (action === 'sync' && canPublish.value) {
       const result = await syncLatestGitHubReleaseApi(project, channel);
       if (revision !== latestReadRevision || contextRevision !== stageContextRevision.value || selectedProject.value !== project || selectedChannel.value !== channel) return;
       latestRelease.value = result.latest;
       latestSyncState.value = result.status;
       if (result.status === 'published') {
-        message.success(`已自动发布 GitHub ${result.latest.tag} 到 ${channel}`);
+        message.success(`已发布 GitHub ${result.latest.tag} 到 ${channel}`);
       }
       // A previous request may have completed after a browser timeout. Reload
       // even when the server now reports that the release is already present.
@@ -420,13 +419,13 @@ async function refreshLatestRelease() {
     if (revision === latestReadRevision) latestCheckedAt.value = new Date().toISOString();
     if (latestRefreshQueued && !latestPageDisposed) {
       latestRefreshQueued = false;
-      setTimeout(() => void refreshLatestRelease(), 0);
+      void refreshLatestRelease('read');
     }
   }
 }
 function refreshPage() {
   void loadData();
-  void refreshLatestRelease();
+  void refreshLatestRelease('read');
 }
 function resetStagingState() {
   remoteOpen.value = false;
@@ -606,20 +605,16 @@ watch([selectedProject, selectedChannel], () => {
   latestSyncError.value = '';
   latestSyncState.value = canReadLatest.value ? 'loading' : 'idle';
   void loadData();
-  void refreshLatestRelease();
+  void refreshLatestRelease('read');
 }, { immediate: true });
 watch(canReadLatest, (allowed) => {
-  if (allowed) void refreshLatestRelease();
+  if (allowed) void refreshLatestRelease('read');
 });
 
-onMounted(() => {
-  latestCheckTimer = setInterval(() => void refreshLatestRelease(), 5 * 60 * 1000);
-});
 onUnmounted(() => {
   latestPageDisposed = true;
   latestRefreshQueued = false;
   latestReadRevision += 1;
-  if (latestCheckTimer) clearInterval(latestCheckTimer);
 });
 </script>
 
@@ -666,7 +661,7 @@ onUnmounted(() => {
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
-              <Tag :color="latestSyncColor">{{ latestSyncState === 'loading' ? '检查中' : latestSyncState === 'error' ? '检查失败' : latestSyncState === 'published' ? '已自动发布' : latestSyncState === 'already_published' ? '已同步' : latestSyncState === 'current_newer' ? '跳过降级' : latestSyncState === 'read_only' ? '已读取' : '未检查' }}</Tag>
+              <Tag :color="latestSyncColor">{{ latestSyncState === 'loading' ? '检查中' : latestSyncState === 'error' ? '检查失败' : latestSyncState === 'published' ? '已发布' : latestSyncState === 'already_published' ? '已同步' : latestSyncState === 'current_newer' ? '跳过降级' : latestSyncState === 'read_only' ? '已读取' : '未检查' }}</Tag>
               <span class="font-semibold">{{ latestRelease?.tag || '—' }}</span>
               <span v-if="latestRelease" class="text-sm text-gray-500">版本 {{ latestRelease.version }}</span>
             </div>
@@ -674,7 +669,7 @@ onUnmounted(() => {
             <div v-if="latestRelease" class="mt-1 break-all text-xs text-gray-400">{{ latestRelease.repository }} · {{ latestRelease.revision.slice(0, 12) }} · GitHub 发布时间 {{ formatDate(latestRelease.publishedAt) }}</div>
             <div class="mt-1 text-xs text-gray-400">最近检查：{{ formatDate(latestCheckedAt) }}</div>
           </div>
-          <Button :loading="latestSyncPending" :disabled="!canReadLatest" @click="refreshLatestRelease">{{ canPublish ? '立即检查并同步' : '重新读取' }}</Button>
+          <Button :loading="latestSyncPending" :disabled="!canReadLatest" @click="refreshLatestRelease(canPublish ? 'sync' : 'read')">{{ canPublish ? '立即检查并同步' : '重新读取' }}</Button>
         </div>
       </Card>
 

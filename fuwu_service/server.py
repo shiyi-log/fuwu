@@ -10,6 +10,7 @@ import ssl
 import sys
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
 # The lightweight entry point uses Django's configured hash/mail settings too.
@@ -26,6 +27,7 @@ from .bootstrap import (
 from .errors import ReleaseError
 from .object_store import MemoryObjectStore, S3ObjectStore
 from .rbac import RBAC
+from .release_polling import run_release_polling
 from .release_service import ReleaseService
 from .repository import SQLiteRepository
 from .storage_settings import build_managed_store
@@ -294,13 +296,25 @@ def serve(host: str | None = None, port: int | None = None) -> None:
     logger = setup_logging()
     host = host or os.environ.get("FUWU_HOST", "0.0.0.0")
     port = port or int(os.environ.get("FUWU_PORT", "8088"))
-    handler = type("FuwuApiHandler", (ApiHandler,), {"service": build_service(), "rbac": RBAC.from_env()})
+    service = build_service()
+    handler = type("FuwuApiHandler", (ApiHandler,), {"service": service, "rbac": RBAC.from_env()})
 
     try:
         with ThreadingHTTPServer((host, port), handler) as httpd:
             logger.info(f"fuwu release service listening on {host}:{port}")
             logger.info(f"API endpoints available at http://{host}:{port}/api/")
-            httpd.serve_forever()
+            stop_polling = Event()
+            poller = Thread(
+                target=run_release_polling,
+                args=(service, stop_polling),
+                name="github-release-poller",
+                daemon=True,
+            )
+            poller.start()
+            try:
+                httpd.serve_forever()
+            finally:
+                stop_polling.set()
     except OSError as e:
         if e.errno == 98:  # Address already in use
             logger.error(f"Port {port} is already in use. Please:")

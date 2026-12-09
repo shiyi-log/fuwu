@@ -198,7 +198,9 @@ pnpm --filter @vben/web-antd typecheck
 pnpm --filter @vben/web-antd build
 ```
 
-从 GitHub Release 远端 staging 大型 Docker 归档或自动同步最新发行时，管理页面将 `/api/release-storage/stage-remote`、`/api/release-storage/sync-latest` 的浏览器超时默认设为 15 分钟，可在前端构建环境设置 `VITE_FUWU_STAGE_REMOTE_TIMEOUT_MS` 调整，允许范围为 60 秒至 60 分钟。随附 Nginx 配置将 API 代理读取和发送超时设为 20 分钟，部署环境应为更长的浏览器超时保留额外代理时间。手工 `stage-remote` 完成后仍需单独提交 `/api/release-storage/publish`；发行页自动同步则在同一请求中完成 staging、校验与发布。仅手工 staging 请求在浏览器超时（408/504）或无 HTTP 状态的网络中断等无法判断是否完成时，会保留原 staging 引用和 manifest 派生字段，允许继续提交；不能重复同一 staging 引用，否则会得到 `staging_conflict`。自动同步若响应超时，下次检查会重新发现上游版本，并跳过已发布的内容。其他 4xx、502、503 以及 GitHub 资产、校验、授权或配置错误都属于明确失败，服务端会清理未完成的 staging。切换项目或频道会丢弃页面中的待发布引用，避免跨项目提交。
+从 GitHub Release 远端 staging 大型 Docker 归档或手动同步最新发行时，管理页面将 `/api/release-storage/stage-remote`、`/api/release-storage/sync-latest` 的浏览器超时默认设为 15 分钟，可在前端构建环境设置 `VITE_FUWU_STAGE_REMOTE_TIMEOUT_MS` 调整，允许范围为 60 秒至 60 分钟。随附 Nginx 配置将 API 代理读取和发送超时设为 20 分钟，部署环境应为更长的浏览器超时保留额外代理时间。手工 `stage-remote` 完成后仍需单独提交 `/api/release-storage/publish`；发行页手动同步则在同一请求中完成 staging、校验与发布。仅手工 staging 请求在浏览器超时（408/504）或无 HTTP 状态的网络中断等无法判断是否完成时，会保留原 staging 引用和 manifest 派生字段，允许继续提交；不能重复同一 staging 引用，否则会得到 `staging_conflict`。手动同步若响应超时，下次同步会重新发现上游版本，并跳过已发布的内容。其他 4xx、502、503 以及 GitHub 资产、校验、授权或配置错误都属于明确失败，服务端会清理未完成的 staging。切换项目或频道会丢弃页面中的待发布引用，避免跨项目提交。
+
+生产 `fuwu-server.service` 启动 5 分钟后执行首轮 GitHub 发行检查，之后每 5 分钟启动一轮；上一轮超时则完成后再开始新一轮。所有启用项目使用现有全局 GitHub 授权，正式版本通过现有存储校验后逐个更新 stable。`journalctl -u fuwu-server.service --grep="Scheduled GitHub release"` 可查看轮次、项目错误代码和各版本的发布结果。项目的发行审计使用 `github-release-poller` 操作者。Django 开发适配器不启动轮询。
 
 ## Docker Compose
 

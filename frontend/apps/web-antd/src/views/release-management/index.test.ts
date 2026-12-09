@@ -77,15 +77,18 @@ beforeEach(() => {
 });
 afterEach(() => { app?.unmount(); app = undefined; host?.remove(); vi.useRealTimers(); });
 
-describe('发行页面自动同步', () => {
+describe('发行页面查询和手动同步', () => {
   it.each([
-    ['published', '已自动同步 v1.0.14 到 stable'],
+    ['published', '已同步 v1.0.14 到 stable'],
     ['already_published', 'Fuwu 已包含 GitHub 最新正式版 v1.0.14'],
     ['current_newer', '已跳过降级'],
   ])('displays %s and reloads authoritative release records', async (status, label) => {
     api.syncLatestGitHubReleaseApi.mockResolvedValue({ status, latest: latest() });
     api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.15', channel: 'stable', latest: true }]);
     await mount();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    button('立即检查并同步').click();
+    await flush();
     expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable');
     expect(api.getReleaseListApi).toHaveBeenCalledTimes(2); expect(host.textContent).toContain(label);
     expect(messages.success).toHaveBeenCalledTimes(status === 'published' ? 1 : 0);
@@ -115,47 +118,64 @@ describe('发行页面自动同步', () => {
     expect(host.textContent).not.toContain('发行数据加载失败，请确认后端服务和访问权限已配置。');
   });
   it('shows a content conflict without a success message or publication retry', async () => {
-    api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' }); await mount();
-    expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，自动发布已停止');
+    api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' });
+    await mount();
+    button('立即检查并同步').click();
+    await flush();
+    expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，同步已停止');
     expect(messages.success).not.toHaveBeenCalled(); expect(api.publishReleaseApi).not.toHaveBeenCalled();
     expect(api.stageRemoteReleaseApi).not.toHaveBeenCalled();
   });
   it('reconciles a timed out sync with the next already-published result', async () => {
-    api.syncLatestGitHubReleaseApi.mockRejectedValueOnce({ status: 504 }); await mount();
-    expect(host.textContent).toContain('下次检查时确认发布状态');
+    api.syncLatestGitHubReleaseApi.mockRejectedValueOnce({ status: 504 });
+    await mount();
+    button('立即检查并同步').click();
+    await flush();
+    expect(host.textContent).toContain('可刷新页面查看发布状态');
     api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.14', channel: 'stable', latest: true }]);
     button('立即检查并同步').click(); await flush();
     expect(host.textContent).toContain('Fuwu 已包含 GitHub 最新正式版 v1.0.14');
     expect(host.querySelector('pre')?.textContent).toContain('1.0.14'); expect(api.getReleaseListApi).toHaveBeenCalledTimes(2);
   });
-  it('checks every five minutes and stops checking after leaving the page', async () => {
-    await mount(); await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
-    app?.unmount(); app = undefined; await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
+  it('reads on entry and refresh and leaves periodic synchronization to the server', async () => {
+    await mount();
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue');
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
+    button('刷新').click();
+    await flush();
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
   });
-  it.each(['project', 'channel'])('discards an old sync response after changing %s and checks the new context', async (context) => {
+  it.each(['project', 'channel'])('discards an old sync response after changing %s and reads the new context', async (context) => {
     const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount();
-    if (context === 'project') { route.meta.projectId = 'bark'; route.meta.projectName = 'Bark'; }
-    else { const select = host.querySelector('select')!; select.value = 'beta'; select.dispatchEvent(new Event('change')); }
-    await flush(); expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
-    pending.resolve({ status: 'published', latest: latest('heyue', '9.9.9') }); await flush();
-    expect(messages.success).not.toHaveBeenCalled(); expect(host.textContent).not.toContain('9.9.9');
-    await vi.advanceTimersByTimeAsync(0); await flush();
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenLastCalledWith(context === 'project' ? 'bark' : 'heyue', context === 'channel' ? 'beta' : 'stable');
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
-  });
-  it('coalesces timer checks while a request is in flight', async () => {
-    const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount();
-    await vi.advanceTimersByTimeAsync(10 * 60 * 1000); expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
-    pending.resolve({ status: 'already_published', latest: latest() }); await flush(); await vi.advanceTimersByTimeAsync(0);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
+    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise);
+    await mount();
+    button('立即检查并同步').click();
+    if (context === 'project') {
+      route.meta.projectId = 'bark';
+      route.meta.projectName = 'Bark';
+    } else {
+      const select = host.querySelector('select')!;
+      select.value = 'beta';
+      select.dispatchEvent(new Event('change'));
+    }
+    await flush();
+    pending.resolve({ status: 'published', latest: latest('heyue', '9.9.9') });
+    await flush();
+    expect(messages.success).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('9.9.9');
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenLastCalledWith(context === 'project' ? 'bark' : 'heyue');
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable');
   });
   it('does not announce publication or reload data when a sync completes after unmount', async () => {
     const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount(); app?.unmount(); app = undefined;
+    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise);
+    await mount();
+    button('立即检查并同步').click();
+    app?.unmount();
+    app = undefined;
     pending.resolve({ status: 'published', latest: latest() }); await flush();
     expect(messages.success).not.toHaveBeenCalled(); expect(api.getReleaseListApi).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });

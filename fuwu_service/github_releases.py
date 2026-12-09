@@ -13,12 +13,14 @@ import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .errors import ReleaseError
 from .projects import normalize_repository
-from .validation import JOB_RE, project_value, protected_job_path, safe_digest, validate_manifest
+from .validation import JOB_RE, VERSION_RE, project_value, protected_job_path, safe_digest, validate_manifest
 
 
 def _github_url(value: Any, *, api: bool = False) -> str:
@@ -87,22 +89,33 @@ def _read_limited(response: Any, maximum: int) -> bytes:
     return body
 
 
-def discover_latest_release(repository: str, *, github_token: str | None = None) -> dict[str, Any]:
-    """Return the newest final release, its validated manifest and asset map.
-
-    Keys starting with ``_`` carry raw GitHub records for staging and must be
-    stripped before the result leaves the service.
-    """
+def _github_release_client(
+    repository: str, github_token: str | None
+) -> tuple[urllib.request.OpenerDirector, dict[str, str]]:
     if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ReleaseError("invalid_repository", "repository is invalid", 422)
     if github_token is not None and (not isinstance(github_token, str) or not github_token.strip() or len(github_token) > 512):
         raise ReleaseError("invalid_github_authorization", "GitHub authorization is invalid", 422)
-    repository = repository.strip()
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "fuwu-release-storage", "X-GitHub-Api-Version": "2022-11-28"}
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "fuwu-release-storage",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
     if github_token:
         headers["Authorization"] = "Bearer " + github_token.strip()
-    opener = urllib.request.build_opener(_GitHubRedirectHandler())
-    list_url = _github_url(f"https://api.github.com/repos/{repository}/releases?per_page=100", api=True)
+    return urllib.request.build_opener(_GitHubRedirectHandler()), headers
+
+
+def _release_page(
+    repository: str,
+    opener: urllib.request.OpenerDirector,
+    headers: dict[str, str],
+    page: int,
+) -> list[Any]:
+    endpoint = f"https://api.github.com/repos/{repository}/releases?per_page=100"
+    if page > 1:
+        endpoint += f"&page={page}"
+    list_url = _github_url(endpoint, api=True)
     try:
         with opener.open(urllib.request.Request(list_url, headers=headers), timeout=30) as response:
             releases = json.loads(_read_limited(response, 8_000_000))
@@ -110,22 +123,61 @@ def discover_latest_release(repository: str, *, github_token: str | None = None)
         raise ReleaseError("remote_release_unavailable", "remote release metadata is unavailable", 502) from None
     if not isinstance(releases, list):
         raise ReleaseError("remote_release_invalid", "remote release metadata is invalid", 422)
-    # GitHub documents this collection as newest-first.  Keep the first
-    # formal record so a prerelease or draft at the head cannot mask the
-    # most recent publishable release.
-    release = next(
-        (
-            item
-            for item in releases
-            if isinstance(item, Mapping)
-            and item.get("draft") is False
-            and item.get("prerelease") is False
-            and isinstance(item.get("tag_name"), str)
-        ),
-        None,
+    return releases
+
+
+def _is_formal_release(item: Any) -> bool:
+    return (
+        isinstance(item, Mapping)
+        and item.get("draft") is False
+        and item.get("prerelease") is False
+        and isinstance(item.get("tag_name"), str)
     )
+
+
+def discover_latest_release(repository: str, *, github_token: str | None = None) -> dict[str, Any]:
+    """Return the newest final release in GitHub's listing order."""
+    opener, headers = _github_release_client(repository, github_token)
+    releases = _release_page(repository, opener, headers, 1)
+    release = next((item for item in releases if _is_formal_release(item)), None)
     if release is None:
         raise ReleaseError("remote_release_not_found", "no published GitHub release was found", 404)
+    return _discover_release(repository, opener, headers, release)
+
+
+def discover_releases_after(
+    repository: str,
+    minimum_version: tuple[int, ...],
+    *,
+    github_token: str | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Validate newer formal releases in ascending order across GitHub pages."""
+    opener, headers = _github_release_client(repository, github_token)
+    candidates: dict[tuple[int, ...], Mapping[str, Any]] = {}
+    for page in count(1):
+        releases = _release_page(repository, opener, headers, page)
+        for item in releases:
+            if not _is_formal_release(item):
+                continue
+            tag = item["tag_name"]
+            if not tag.startswith("v") or not VERSION_RE.fullmatch(tag[1:]):
+                continue
+            version = tuple(int(part) for part in tag[1:].split("."))
+            if version > minimum_version:
+                candidates.setdefault(version, item)
+        if len(releases) < 100:
+            break
+
+    for version in sorted(candidates):
+        yield _discover_release(repository, opener, headers, candidates[version])
+
+
+def _discover_release(
+    repository: str,
+    opener: urllib.request.OpenerDirector,
+    headers: dict[str, str],
+    release: Mapping[str, Any],
+) -> dict[str, Any]:
     tag = release["tag_name"]
     remote_assets = release.get("assets")
     if not isinstance(remote_assets, list):

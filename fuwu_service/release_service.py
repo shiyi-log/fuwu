@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
+import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ReleaseError
-from .github_releases import discover_latest_release, stage_remote_release
+from .github_releases import discover_latest_release, discover_releases_after, stage_remote_release
 from .object_store import ObjectStore, S3ObjectStore
 from .projects import normalize_repository, validate_project_id
 from .repository import SQLiteRepository
@@ -452,9 +454,42 @@ class ReleaseService:
         github_token: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Publish a newer formal GitHub release through protected staging."""
+        channel = validate_channel(channel)
+        with self._mutation_lock:
+            project_id, repository = self._sync_project(project_id, repository)
+            discovered = self._discover_latest_github_release(repository, github_token=github_token)
+            return self._publish_discovered_release(
+                project_id, repository, channel, discovered,
+                actor=actor, request_id=request_id, github_token=github_token,
+            )
+
+    def sync_new_github_releases(
+        self, project_id: str, repository: str, *, github_token: str | None = None
+    ) -> None:
+        """Publish all new stable versions for one project in ascending order."""
+        with self._mutation_lock:
+            project_id, repository = self._sync_project(project_id, repository)
+            published_versions = self.repository.list_published_versions(project_id, "stable")
+            # A rollback does not make previously published versions new again.
+            minimum_version = max(
+                (tuple(int(part) for part in version.split(".")) for version in published_versions),
+                default=(),
+            )
+            for discovered in discover_releases_after(repository, minimum_version, github_token=github_token):
+                status, _ = self._publish_discovered_release(
+                    project_id, repository, "stable", discovered,
+                    actor="github-release-poller", request_id="poll-" + uuid.uuid4().hex,
+                    github_token=github_token,
+                )
+                if status == 201:
+                    logging.getLogger(__name__).info(
+                        "Scheduled GitHub release published project=%s version=%s channel=stable",
+                        project_id, discovered["version"],
+                    )
+
+    def _sync_project(self, project_id: str, repository: str) -> tuple[str, str]:
         project_id = project_value(validate_project_id, project_id)
         repository = project_value(normalize_repository, repository)
-        channel = validate_channel(channel)
         registered = self.repository.get_project(project_id)
         if registered is None:
             raise ReleaseError("project_not_found", "project was not found", 404)
@@ -462,53 +497,65 @@ class ReleaseService:
             raise ReleaseError("project_inactive", "project is inactive", 403)
         if registered["repository"].lower() != repository:
             raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
-        with self._mutation_lock:
-            discovered = self._discover_latest_github_release(repository, github_token=github_token)
-            latest = {key: value for key, value in discovered.items() if not key.startswith("_")}
-            latest["project"] = project_id
-            version = discovered["version"]
-            version_key = tuple(int(part) for part in version.split("."))
+        return project_id, repository
 
-            pointer = self.repository.get_latest(project_id, channel)
-            if pointer and tuple(int(part) for part in pointer["version"].split(".")) > version_key:
-                return 200, {"status": "current_newer", "latest": latest, "current": {"version": pointer["version"]}}
+    def _publish_discovered_release(
+        self,
+        project_id: str,
+        repository: str,
+        channel: str,
+        discovered: Mapping[str, Any],
+        *,
+        actor: str,
+        request_id: str,
+        github_token: str | None,
+    ) -> tuple[int, dict[str, Any]]:
+        latest = {key: value for key, value in discovered.items() if not key.startswith("_")}
+        latest["project"] = project_id
+        version = discovered["version"]
+        version_key = tuple(int(part) for part in version.split("."))
 
-            existing = self.repository.get_release(project_id, version, channel)
-            if existing:
-                remote_entries = _asset_entries(discovered["_manifest"].get("assets"))
-                published_entries = _asset_entries(existing["manifest"].get("assets"))
+        pointer = self.repository.get_latest(project_id, channel)
+        if pointer and tuple(int(part) for part in pointer["version"].split(".")) > version_key:
+            return 200, {"status": "current_newer", "latest": latest, "current": {"version": pointer["version"]}}
 
-                def signature(entries: list[dict[str, Any]]) -> list[tuple[str, Any, str]]:
-                    return sorted(
-                        (entry["path"], entry.get("size"), str(entry.get("sha256", "")).lower())
-                        for entry in entries
-                    )
+        existing = self.repository.get_release(project_id, version, channel)
+        if existing:
+            remote_entries = _asset_entries(discovered["_manifest"].get("assets"))
+            published_entries = _asset_entries(existing["manifest"].get("assets"))
 
-                same_release = (
-                    existing["repository"].lower() == repository
-                    and str(existing["release_id"]) == str(discovered["releaseId"])
-                    and existing["tag"] == discovered["tag"]
-                    and existing["revision"] == discovered["revision"]
-                    and signature(remote_entries) == signature(published_entries)
+            def signature(entries: list[dict[str, Any]]) -> list[tuple[str, Any, str]]:
+                return sorted(
+                    (entry["path"], entry.get("size"), str(entry.get("sha256", "")).lower())
+                    for entry in entries
                 )
-                if not same_release:
-                    raise ReleaseError("release_conflict", "same version already has different release content", 409)
-                return 200, {"status": "already_published", "latest": latest, "release": self._public_release(existing)}
 
-            staging_ref = "sync-" + uuid.uuid4().hex
-            self._stage_remote_release(
-                {
-                    "repository": repository,
-                    "tag": discovered["tag"],
-                    "staging_ref": staging_ref,
-                    "assets": discovered["assetNames"],
-                    "manifest": discovered["_manifest"],
-                },
-                actor=actor,
-                request_id=request_id + "-stage",
-                github_token=github_token,
-                project_id=project_id,
+            same_release = (
+                existing["repository"].lower() == repository
+                and str(existing["release_id"]) == str(discovered["releaseId"])
+                and existing["tag"] == discovered["tag"]
+                and existing["revision"] == discovered["revision"]
+                and signature(remote_entries) == signature(published_entries)
             )
+            if not same_release:
+                raise ReleaseError("release_conflict", "same version already has different release content", 409)
+            return 200, {"status": "already_published", "latest": latest, "release": self._public_release(existing)}
+
+        staging_ref = "sync-" + uuid.uuid4().hex
+        self._stage_remote_release(
+            {
+                "repository": repository,
+                "tag": discovered["tag"],
+                "staging_ref": staging_ref,
+                "assets": discovered["assetNames"],
+                "manifest": discovered["_manifest"],
+            },
+            actor=actor,
+            request_id=request_id + "-stage",
+            github_token=github_token,
+            project_id=project_id,
+        )
+        try:
             _, published = self._publish(
                 {
                     "project": project_id,
@@ -521,8 +568,10 @@ class ReleaseService:
                 actor=actor,
                 request_id=request_id,
             )
-            return 201, {"status": "published", "latest": latest, "release": published["release"]}
-
+        finally:
+            # This staging job belongs to this synchronization only.
+            shutil.rmtree(self.staging_dir / staging_ref, ignore_errors=True)
+        return 201, {"status": "published", "latest": latest, "release": published["release"]}
 
     def _publish(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
         allowed = {"project", "channel", "version", "tag", "revision", "staging_ref", "job_ref", "requestId"}
