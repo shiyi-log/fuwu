@@ -1,4 +1,4 @@
-import type { Recordable, UserInfo } from '@vben/types';
+import type { AuthApi, FuwuUserInfo } from '#/api';
 
 import { ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -27,29 +27,47 @@ export const useAuthStore = defineStore('auth', () => {
    * @param params 登录表单数据
    */
   async function authLogin(
-    params: Recordable<any>,
+    params: AuthApi.LoginParams,
     onSuccess?: () => Promise<void> | void,
   ) {
-    // 异步处理用户登录操作并获取 accessToken
-    let userInfo: null | UserInfo = null;
+    let userInfo: (FuwuUserInfo & { permissions: string[] }) | null = null;
     try {
       loginLoading.value = true;
-      const { accessToken } = await loginApi(params);
+      const { accessToken, user } = await loginApi(params);
 
       // 如果成功获取到 accessToken
       if (accessToken) {
         accessStore.setAccessToken(accessToken);
 
-        // 获取用户信息并存储到 accessStore 中
-        const [fetchUserInfoResult, accessCodes] = await Promise.all([
-          fetchUserInfo(),
-          getAccessCodesApi(),
-        ]);
-
-        userInfo = fetchUserInfoResult;
+        if (
+          user &&
+          typeof user.id === 'string' &&
+          typeof user.username === 'string' &&
+          typeof user.displayName === 'string' &&
+          typeof user.homePath === 'string' &&
+          Array.isArray(user.roles) &&
+          user.roles.every((role) => typeof role === 'string') &&
+          Array.isArray(user.permissions) &&
+          user.permissions.every((code) => typeof code === 'string')
+        ) {
+          userInfo = {
+            ...user,
+            avatar: '',
+            desc: '项目范围与权限由服务端账号配置授予',
+            realName: user.displayName,
+            roles: user.roles.includes('superadmin') ? [...user.roles, 'super'] : user.roles,
+            userId: user.id,
+          };
+        } else {
+          const [profile, permissions] = await Promise.all([
+            getUserInfoApi(),
+            getAccessCodesApi(),
+          ]);
+          userInfo = { ...profile, permissions };
+        }
 
         userStore.setUserInfo(userInfo);
-        accessStore.setAccessCodes(accessCodes);
+        accessStore.setAccessCodes(userInfo.permissions);
 
         if (accessStore.loginExpired) {
           accessStore.setLoginExpired(false);
@@ -73,9 +91,10 @@ export const useAuthStore = defineStore('auth', () => {
         }
       }
     } catch {
-      // Fail closed if login or initial scope loading fails. Request objects
-      // containing passwords/session headers must not reach Vue diagnostics.
+      // 登录或项目范围初始化失败时，清除本次登录状态并使用统一的提示。
+      userInfo = null;
       accessStore.setAccessToken(null);
+      accessStore.setAccessCodes([]);
       userStore.setUserInfo(null);
       notification.error({
         description: '登录失败，请检查账号密码或服务连接',

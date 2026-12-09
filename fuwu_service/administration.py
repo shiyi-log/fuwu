@@ -49,6 +49,8 @@ class AdministrationStore:
             );
             CREATE INDEX IF NOT EXISTS operation_logs_project_time
                 ON operation_logs(project_id, id DESC);
+            CREATE INDEX IF NOT EXISTS operation_logs_created_at
+                ON operation_logs(created_at);
         """)
         self.conn.commit()
 

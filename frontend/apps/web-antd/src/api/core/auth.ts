@@ -1,3 +1,5 @@
+import type { AccountRecord } from '#/api/platform';
+
 import { useAccessStore } from '@vben/stores';
 
 import { baseRequestClient, requestClient } from '#/api/request';
@@ -13,6 +15,7 @@ export namespace AuthApi {
   export interface LoginResult {
     accessToken: string;
     expiresAt: number;
+    user?: AccountRecord & { homePath: string };
   }
 
   export interface RefreshTokenResult {

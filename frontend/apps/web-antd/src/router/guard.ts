@@ -105,6 +105,11 @@ function setupAccessGuard(router: Router) {
     // 当前登录用户拥有的角色标识列表
     const userInfo = userStore.userInfo || (await authStore.fetchUserInfo());
     const userRoles = userInfo.roles ?? [];
+    const permissions: unknown = userInfo.permissions;
+    const accessCodes = Array.isArray(permissions) &&
+      permissions.every((code) => typeof code === 'string')
+      ? permissions
+      : undefined;
 
     // 生成菜单和路由
     const { accessibleMenus, accessibleRoutes } = await generateAccess({
@@ -112,7 +117,7 @@ function setupAccessGuard(router: Router) {
       router,
       // 则会在菜单中显示，但是访问会被重定向到403
       routes: accessRoutes,
-    });
+    }, accessCodes);
 
     // 保存菜单信息和路由信息
     accessStore.setAccessMenus(accessibleMenus);
