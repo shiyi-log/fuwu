@@ -56,21 +56,24 @@
 | `GET`、`POST`、`DELETE` | `/api/settings/github-authorization` | `settings.manage`；写入需安全连接 | 200 |
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
-| `GET` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
-| `GET` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
+| `GET`、`HEAD` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
+| `GET`、`HEAD` | `/api/downloads/{project}/versions.json` | 公开；按版本号排序的 stable 发行列表 | 200 |
+| `GET`、`HEAD` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
 | `GET`、`HEAD` | `/api/downloads/heyue/bootstrap/install.sh` | 公开；固定 Heyue 匿名安装引导 | 200；资产不可用为 503 |
 | `GET`、`HEAD` | `/api/downloads/heyue/bootstrap.py` | 公开；固定 Heyue Python 安装引导 | 200；资产不可用为 503 |
-| `GET` | `/releases/{storage-key}` | 公开；Heyue 对象存储兼容入口，仅已发布 stable 对象 | 200；未知键、遍历或未发布对象为 404 |
+| `GET`、`HEAD` | `/releases/{storage-key}` | 公开；Heyue 对象存储兼容入口，仅已发布 stable 对象 | 200；未知键、遍历或未发布对象为 404 |
 | `GET` | `/api/release-storage/status` | `release.storage.read` 和项目范围 | 200 |
 | `GET` | `/api/release-storage/latest?project={id}` | `release.storage.read` 和项目范围；按项目绑定仓库读取 GitHub | 200；没有正式 Release 为 404 |
 | `POST` | `/api/release-storage/publish` | `release.storage.publish` 和项目范围 | 201；幂等重放为 200 |
-| `POST` | `/api/release-storage/sync-latest` | `release.storage.publish` 和项目范围；自动同步最新正式版 | 201 发布；200 已同步或跳过降级 |
+| `POST` | `/api/release-storage/sync-latest` | `release.storage.publish` 和项目范围；排队同步最新正式版 | 202 返回任务 ID；相同项目/频道的活动任务返回原任务 |
+| `GET` | `/api/release-storage/sync-jobs/{jobId}?project={id}` | `release.storage.publish` 和项目范围；读取本项目同步任务 | 200 任务状态和脱敏结果；其他项目任务为 404 |
 | `POST` | `/api/release-storage/stage-remote` | `release.storage.publish` | 201；按项目授权下载 GitHub Release 资产到受保护 staging job |
 | `POST` | `/api/release-storage/rollback` | `release.storage.rollback`、项目范围和超级管理员 | 200 |
 | `GET` | `/api/release-storage/audit` | `release.storage.read` 和项目范围 | 200 |
 | `GET` | `/api/logs` | `logs.read` 和项目范围 | 200 |
 | `GET` | `/api/settings` | 已登录 | 200 |
 | `PATCH` | `/api/settings` | `settings.manage` | 200 |
+| `GET` | `/api/runtime-status` | `settings.manage`；只读 SQLite 查询和限时对象存储 HEAD | 200 |
 | `PATCH` | `/api/settings/storage` | `settings.manage`、超级管理员及安全连接 | 200 |
 | `GET` | `/api/system-update` | `fuwu.update.manage` | 200；上游不可用或元数据无效为 502 |
 | `POST` | `/api/system-update` | `fuwu.update.manage`、HTTPS | 202 排队；已在执行、版本过期或非升级为 409；未完成宿主 bootstrap 为 503 |
@@ -119,11 +122,15 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 在线安装只在宿主已按部署说明创建受保护的 `releases/`、`current` 版本链接和 `fuwu-server.service` 后可用。worker 固定读取正式 GitHub Release 的 `fuwu-update-X.Y.Z.tar.gz` 与 `SHA256SUMS`，核对 GitHub 资产大小、摘要、归档清单和版本/tag 元数据，再通过 SQLite backup API 创建一致性快照；随后在不可变版本目录准备依赖、原子切换 `current`、重启服务并要求 `/healthz` 返回目标版本。切换后的启动或健康检查失败时会原子恢复旧版本并重新验证健康。切换前的下载或安装失败会保留当前运行版本。应用回滚不删除 SQLite 数据，也不回滚数据库结构；未来若增加非向后兼容的数据迁移，必须另行设计迁移回滚契约。
 
-`GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，通过对象存储 HEAD 检查 manifest 和制品，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
+`GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，将对象存储 HEAD 返回的大小和摘要与发行记录中的预期值比对，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
 
 `GET /api/release-storage/status` 支持相同查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 
+`GET /api/runtime-status` 返回应用版本、只读 SQLite 查询延迟和对象存储连通性，不暴露主机指标、路径、数据库内容或凭据。SQLite 探测使用独立只读连接和 100 毫秒锁等待；对象存储检查使用最多 3 秒的只读 bucket HEAD。未配置对象存储时状态为 `not_configured`，整体状态为 `degraded`，内存存储不会被描述为持久化外部存储。接口需要 `settings.manage`。成功的运行状态探测不写操作日志，避免占用 SQLite 写锁。
+
 `GET /api/release-storage/audit` 支持 `project` 与 `channel` 查询参数，最多返回最近 100 条发行和指针事件。记录包含事件类型、项目、版本、渠道、操作者、request ID、时间和经筛选的详情。
+
+公开下载入口支持 `GET` 和 `HEAD`。成功的 `HEAD` 返回与下载一致的类型、长度、缓存策略和 `X-Fuwu-SHA256`，响应无正文。制品只核对存储元数据，不打开文件流。
 
 `GET /api/downloads/{project}/{version}/{filename}` 是面向安装器和升级器的匿名 HTTPS 下载入口。Heyue 的规范 base URL 为 `https://fuwu.1213.cc/api/downloads/heyue`，安装器先读取 `/stable/latest.json`，再按其 `manifestKey` 读取版本化 `manifest.json`、`SHA256SUMS` 和 `assets.python` 中声明的 `heyue-python-X.Y.Z.tar.gz`。服务端只解析数据库中已经发布的 `stable` 发行及其 manifest、校验文件和资产名称，再使用服务端受保护的对象存储凭据流式读取；请求不能指定任意对象键，也不会返回存储凭据。版本段通常使用数字形式 `X.Y.Z`；为兼容 Heyue manifest key 中的 `vX.Y.Z`，服务端也接受带单个前缀 `v` 的同一版本并按数字版本校验，其他路径仍按固定错误拒绝。响应包含 `Content-Length`、`Content-Disposition`、长期不可变缓存和 `X-Fuwu-SHA256`，客户端仍应按 `SHA256SUMS` 或 manifest 再次校验。该入口用于对象存储未开放匿名策略的部署，下载者不需要 GitHub 或 AWS 授权。
 
@@ -133,7 +140,7 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 `GET /api/downloads/heyue/bootstrap.py` 返回固定的 Python 包装引导，带有同样的 `X-Fuwu-SHA256` 和 `no-store` 响应头。它只下载并校验本地 `bootstrap/install.sh` 响应后再运行，适用于已具备 `python3` 的全新主机；完整发行校验和安装器执行仍由已校验的 shell 引导完成。
 
-`GET /releases/{storage-key}` 是 Heyue 对象存储客户端的兼容入口。客户端可将 `latest.json` 返回的 `manifestKey` 或 manifest 中已发布资产的 `key` 直接拼接到配置的项目前缀；Fuwu 会将 `releases/{project}/vX.Y.Z/...` 与稳定发行数据库记录和对象摘要逐项绑定，只允许 `latest.json`、`manifest.json`、`SHA256SUMS` 及 manifest 声明的资产。该入口不接受任意对象键、绝对路径、`.`/`..` 段或反斜杠；latest 使用 `no-store`，不可变版本对象使用长期 immutable 缓存并返回 `X-Fuwu-SHA256`。旧 `/api/downloads/...` 入口继续保留。
+`GET /releases/{storage-key}` 是 Heyue 对象存储客户端的兼容入口。客户端可将 `latest.json` 返回的 `manifestKey` 或 manifest 中已发布资产的 `key` 直接拼接到配置的项目前缀；Fuwu 会将 `releases/{project}/vX.Y.Z/...` 与稳定发行数据库记录和对象摘要逐项绑定，只允许 `latest.json`、`versions.json`、`manifest.json`、`SHA256SUMS` 及 manifest 声明的资产。该入口不接受任意对象键、绝对路径、`.`/`..` 段或反斜杠；latest 使用 `no-store`，不可变版本对象使用长期 immutable 缓存并返回 `X-Fuwu-SHA256`。旧 `/api/downloads/...` 入口继续保留。
 
 Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载地址。当前 Python 归档内包含 `scripts/install_heyue.sh`，安装器应在完成 latest、manifest、SHA256SUMS、项目身份、版本身份、归档路径、大小和摘要校验后，再从临时目录执行该固定入口。任一 Fuwu 读取或校验失败都必须直接失败，不得回退到 GitHub 或其他未登记下载源。Fuwu 不提供写入、发布或回滚能力给匿名客户端；stable 指针只能由受保护的管理发布流程更新。
 
@@ -143,7 +150,9 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 `GET /api/release-storage/latest?project={id}` 使用项目登记的 GitHub 仓库和系统设置中的全局授权，查询 Release 列表并选择最新的 `draft=false`、`prerelease=false` 版本。该只读接口需要 `release.storage.read` 和项目范围。服务端读取并校验该 Release 的 `manifest.json`、仓库绑定、版本和标签后，返回 `repository`、`tag`、`version`、`revision`、`releaseId`、`githubReleaseId`、`publishedAt`、资产名和受限的 v1 manifest 字段。响应不包含下载 URL、授权令牌或上游未定义字段；没有正式 Release 时返回 `remote_release_not_found`。该接口只发现和校验元数据，不创建 staging。
 
-`POST /api/release-storage/sync-latest` 仅接受 `project` 和可选 `channel`（默认为 `stable`），需要 `release.storage.publish` 与项目范围。服务端按登记仓库发现最新正式 GitHub Release；若该版本尚未发布到目标频道且高于当前指针，则自动下载到新建的受保护 staging job，校验 manifest、SHA256SUMS、资产大小和摘要，再走普通 publish 校验并更新 latest 指针。若同一版本和内容已存在则返回 `already_published`；若 Fuwu 当前频道版本较新则返回 `current_newer` 且不降级。相同版本但内容不同会返回 `409 release_conflict`，停止覆盖。响应不包含凭据或下载 URL。该接口是发行管理页的自动同步入口，页面进入时检查，并在打开期间每 5 分钟检查；检查失败不会绕过校验或更新指针。
+`POST /api/release-storage/sync-latest` 仅接受 `project` 和可选 `channel`（省略时读取系统设置的 `defaultChannel`，未配置时为 `stable`），需要 `release.storage.publish` 与项目范围。接口持久化排队并返回 `202 {"job":{...}}`，不等待制品传输。相同项目/频道已有活动任务时返回该任务 ID，其他频道或项目已有活动任务时返回 `409 release_sync_in_progress`。任务在 API 进程的后台线程执行，共享当前实例的发布服务和对象存储。任务状态默认写到安装根目录下的 `data/release-sync/jobs.json`。服务端按项目登记仓库发现最新正式 GitHub Release；若该版本尚未发布到目标频道且高于当前指针，则下载到受保护 staging、校验 manifest、SHA256SUMS、资产大小和摘要，再走普通 publish 校验并更新 latest 指针。若内容已存在且对象核验通过则结果为 `already_published`；若当前频道版本较新则为 `current_newer` 且不降级；冲突以 `release_conflict` 记录为失败任务。凭据、staging 路径不写入任务文件或响应。
+
+管理页使用 `GET /api/release-storage/sync-jobs/{jobId}?project={id}` 每两秒读取任务。查询要求 `release.storage.publish` 并校验项目范围，任务 ID 不属于所请求项目时统一返回 404。页面按账号、项目和频道在 `sessionStorage` 保存任务引用，刷新后恢复轮询。服务端保留最近 100 条终态任务，清理后的任务返回 404。遇到 403 或 404 时页面清除对应任务引用，临时故障只重试查询。进程中断后，下次查询或入队时会把失联任务标为 `release_worker_lost`。查询只允许 GET，不返回操作者标识或任何授权值。
 
 ```json
 {"project":"heyue","channel":"stable"}
@@ -151,7 +160,9 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 `POST /api/release-storage/stage-remote` 支持通过全局 GitHub 授权读取私有或公开 Release；未提供 `project` 时使用匿名公开访问。提供 `project` 时，服务端使用系统设置中的全局令牌，并强制仓库与项目绑定一致。服务端根据仓库和标签读取 GitHub Release 元数据，只接受非 draft、非 prerelease 的版本，并将调用方明确列出的根级资产下载到服务端受保护的 staging job。下载优先使用 GitHub Release asset 的 API 地址 `/repos/{owner}/{repo}/releases/assets/{id}`，并以 `Accept: application/octet-stream` 请求；没有 asset `id` 的兼容元数据才使用经过主机校验的 `browser_download_url`。跨主机重定向只允许 GitHub API 或 GitHub 下载域名，并会移除跨主机转发的授权头。请求必须同时提供待发布的 `manifest`；服务端下载并校验远端 `SHA256SUMS` 与 manifest，之后仍须调用普通 publish 接口。普通 staging 响应只包含 job/status 和 staging 引用；该接口不接受任意 URL、请求体凭据或本机路径，也不会更新 `latest.json`。
 
-将 `latest=true` 与 `project`、`staging_ref` 一起提交时，服务端会在同一个 staging 请求中自动执行上述发现、读取 manifest、下载资产和校验步骤，无需客户端提交 `tag`、`assets` 或 `manifest`。成功响应额外包含脱敏的 `release` 摘要；staging 仍须由后续普通 publish 接口提交。发行管理页的自动同步改用 `POST /api/release-storage/sync-latest` 完成 staging 与发布。
+将 `latest=true` 与 `project`、`staging_ref` 一起提交时，服务端会在同一个 staging 请求中自动执行上述发现、读取 manifest、下载资产和校验步骤，无需客户端提交 `tag`、`assets` 或 `manifest`。成功响应额外包含脱敏的 `release` 摘要；staging 仍须由后续普通 publish 接口提交。进入、切换项目和刷新发行管理页只查询数据。点击同步时，页面调用 `POST /api/release-storage/sync-latest` 完成 staging 与发布。
+
+`fuwu-server` 每 5 分钟按系统默认频道检查所有启用项目，从已发布的最高版本起，按版本号升序发布新增的正式版。单个项目失败不会中断其他项目，该项目在下一轮从失败版本重试。回滚不会触发再次发布旧版本。定时检查与手动发布共用写锁。发布中更改存储设置或项目资料返回 `409 release_mutation_in_progress`。
 
 ```json
 {
@@ -180,7 +191,7 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 请求允许 `project`、`channel`、`version`、`tag`、`revision`、`staging_ref`、兼容字段 `job_ref` 和 `requestId`。`channel` 默认为 `stable`；`staging_ref` 与 `job_ref` 至少提供一个。
 
-作业须包含 `manifest.json`、`SHA256SUMS` 及 manifest 声明的资产。manifest 必须包含 `schemaVersion=1`、`repository`、`version`、`tag`、40 位 `revision`、`releaseId`、`draft=false`、`prerelease=false` 与 `assets`。服务端会补齐缺省的 `publishedAt`、`verifiedAt`、`verificationSource` 和 `checksums`。资产按 `docker` 或 `python` 分类；项目可只发布其中一种或两种。每个资产声明相对路径、大小和 SHA256。SHA256SUMS 的路径集合必须与资产集合完全一致。
+作业须包含 `manifest.json`、`SHA256SUMS` 及 manifest 声明的资产。manifest 必须包含 `schemaVersion=1`、`repository`、`version`、`tag`、40 位 `revision`、`releaseId`、`draft=false`、`prerelease=false` 与 `assets`。服务端会补齐缺省的 `publishedAt`、`verifiedAt`、`verificationSource` 和 `checksums`。缺省时间以首次写入的不可变清单为准，重试与跨频道推广沿用该时间。资产按 `docker` 或 `python` 分类；项目可只发布其中一种或两种。每个资产声明文件名、大小和 SHA256。文件必须直接位于作业根目录，公开下载不支持子目录。SHA256SUMS 的路径集合必须与资产集合完全一致。
 
 服务按以下顺序操作：校验输入和 manifest、仓库绑定、版本与标签、revision、文件大小及 SHA256；以不可覆盖方式上传至 `releases/{project}/vX.Y.Z/`；逐对象执行 HEAD 并核对长度和摘要；所有不可变对象验证成功后才条件更新相应渠道的 `latest.json`。任何失败都不会将新版本设为 latest。同一项目和版本对应不同发行摘要时返回 `409 release_conflict`。
 
@@ -224,7 +235,7 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 | 401 | `unauthorized` | 会话无效、过期或认证失败 |
 | 403 | `forbidden` | 权限或项目范围不足 |
 | 404 | `not_found`、`project_not_found`、`release_not_found`、`github_documentation_not_found` | 目标或绑定仓库 README 不存在 |
-| 409 | `release_conflict`、`immutable_object_conflict`、`idempotency_conflict`、`project_repository_mismatch` | 发行、对象、幂等或项目仓库绑定冲突 |
+| 409 | `release_conflict`、`release_mutation_in_progress`、`release_sync_in_progress`、`immutable_object_conflict`、`idempotency_conflict`、`project_repository_mismatch` | 发行、对象、幂等或项目仓库绑定冲突 |
 | 422 | `invalid_query`、`invalid_manifest`、`invalid_publish_request`、`invalid_storage_settings`、`invalid_github_token`、`github_token_invalid`、`github_repository_access_denied`、`remote_checksum_mismatch` | 请求、授权或发行数据无效 |
 | 502 | `storage_verification_failed`、`remote_release_unavailable`、`github_unavailable`、`github_documentation_unavailable`、`github_documentation_too_large` | 对象校验未通过、GitHub 服务不可用或 README 超过读取上限 |
 | 503 | `pointer_reconciliation_required`、`credential_storage_unavailable` | 指针需人工核对或凭据安全存储不可用 |

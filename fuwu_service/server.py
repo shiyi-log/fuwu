@@ -10,7 +10,8 @@ import ssl
 import sys
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from threading import Event, Thread
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 # The lightweight entry point uses Django's configured hash/mail settings too.
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -26,6 +27,7 @@ from .bootstrap import (
 from .errors import ReleaseError
 from .object_store import MemoryObjectStore, S3ObjectStore
 from .rbac import RBAC
+from .release_polling import run_release_polling
 from .release_service import ReleaseService
 from .repository import SQLiteRepository
 from .storage_settings import build_managed_store
@@ -71,6 +73,18 @@ def request_identifier(value: str | None) -> str:
     return "req-" + os.urandom(12).hex()
 
 
+def public_download_headers(descriptor: dict, *, mutable: bool) -> dict[str, str]:
+    """两种 HTTP 适配器的 GET 和 HEAD 均使用同一份已发布制品元数据。"""
+    name = descriptor["name"]
+    return {
+        "Content-Type": "application/json" if mutable else (mimetypes.guess_type(name)[0] or "application/octet-stream"),
+        "Content-Length": str(descriptor["size"]),
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+        "Cache-Control": "no-store, max-age=0" if mutable else "public, max-age=31536000, immutable",
+        "X-Fuwu-SHA256": descriptor["sha256"],
+    }
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     service: ReleaseService
     rbac: RBAC
@@ -89,6 +103,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if self.command == "HEAD":
+            return
         try:
             self.wfile.write(payload)
         except (BrokenPipeError, ConnectionResetError):
@@ -132,21 +148,23 @@ class ApiHandler(BaseHTTPRequestHandler):
             # numeric while accepting that existing client spelling.
             version = parts[4][1:] if parts[4].startswith("v") else parts[4]
             descriptor = self.service.public_download(parts[3], version, parts[5])
-        response = self.service.open_public_download(descriptor)
+        self._send_public_download(descriptor, mutable=is_latest or is_versions)
+
+    def _send_public_download(self, descriptor: dict, *, mutable: bool) -> None:
+        headers = public_download_headers(descriptor, mutable=mutable)
+        if self.command == "HEAD":
+            self.service.verify_public_download_head(descriptor)
+            response = None
+        else:
+            response = self.service.open_public_download(descriptor)
         try:
             self.send_response(200)
-            mutable = is_latest or is_versions
-            content_type = "application/json" if mutable else (mimetypes.guess_type(descriptor["name"])[0] or "application/octet-stream")
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(descriptor["size"]))
-            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + descriptor["name"])
-            self.send_header("Cache-Control", "no-store, max-age=0" if mutable else "public, max-age=31536000, immutable")
-            self.send_header("X-Fuwu-SHA256", descriptor["sha256"])
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
+            if response is None:
+                return
+            while chunk := response.read(1024 * 1024):
                 self.wfile.write(chunk)
         finally:
             close = getattr(response, "close", None)
@@ -170,17 +188,6 @@ class ApiHandler(BaseHTTPRequestHandler):
         )
 
     def _public_bootstrap_asset(self, loader, digest, *, content_type: str, filename: str) -> None:
-        if self.command not in {"GET", "HEAD"}:
-            payload = json.dumps({"code": "method_not_allowed", "message": "method not allowed"}).encode()
-            self.send_response(405)
-            self.send_header("Allow", "GET, HEAD")
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(payload)
-            return
         try:
             body = loader()
         except RuntimeError:
@@ -204,26 +211,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in target.split("/")]
         if len(parts) < 2 or parts[0] != "" or parts[1] != "releases":
             raise ReleaseError("object_not_found", "download object was not found", 404)
-        descriptor, is_latest = self.service.public_storage_download("/".join(parts[1:]))
-        response = self.service.open_public_download(descriptor)
-        try:
-            self.send_response(200)
-            content_type = "application/json" if is_latest else (mimetypes.guess_type(descriptor["name"])[0] or "application/octet-stream")
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(descriptor["size"]))
-            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + descriptor["name"])
-            self.send_header("Cache-Control", "no-store, max-age=0" if is_latest else "public, max-age=31536000, immutable")
-            self.send_header("X-Fuwu-SHA256", descriptor["sha256"])
-            self.end_headers()
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-        finally:
-            close = getattr(response, "close", None)
-            if callable(close):
-                close()
+        descriptor, mutable = self.service.public_storage_download("/".join(parts[1:]))
+        self._send_public_download(descriptor, mutable=mutable)
 
     def _request_is_secure(self) -> bool:
         return is_secure_transport(
@@ -247,16 +236,26 @@ class ApiHandler(BaseHTTPRequestHandler):
         request_id = request_identifier(header_request_id)
         try:
             parsed = urlsplit(self.path)
+            if parsed.path.startswith(("/api/downloads/", "/releases/")) and self.command not in {"GET", "HEAD"}:
+                payload = json.dumps({"code": "method_not_allowed", "message": "method not allowed"}).encode()
+                self.send_response(405)
+                self.send_header("Allow", "GET, HEAD")
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if parsed.path == "/api/downloads/heyue/bootstrap.py":
                 self._public_python_bootstrap()
                 return
             if parsed.path == "/api/downloads/heyue/bootstrap/install.sh":
                 self._public_bootstrap()
                 return
-            if self.command == "GET" and parsed.path.startswith("/api/downloads/"):
+            if parsed.path.startswith("/api/downloads/"):
                 self._public_download(parsed.path)
                 return
-            if self.command == "GET" and parsed.path.startswith("/releases/"):
+            if parsed.path.startswith("/releases/"):
                 self._public_storage_download(parsed.path)
                 return
             # Generate before reading a sensitive body.  Keep URL parsing in
@@ -294,13 +293,25 @@ def serve(host: str | None = None, port: int | None = None) -> None:
     logger = setup_logging()
     host = host or os.environ.get("FUWU_HOST", "0.0.0.0")
     port = port or int(os.environ.get("FUWU_PORT", "8088"))
-    handler = type("FuwuApiHandler", (ApiHandler,), {"service": build_service(), "rbac": RBAC.from_env()})
+    service = build_service()
+    handler = type("FuwuApiHandler", (ApiHandler,), {"service": service, "rbac": RBAC.from_env()})
 
     try:
         with ThreadingHTTPServer((host, port), handler) as httpd:
             logger.info(f"fuwu release service listening on {host}:{port}")
             logger.info(f"API endpoints available at http://{host}:{port}/api/")
-            httpd.serve_forever()
+            stop_polling = Event()
+            poller = Thread(
+                target=run_release_polling,
+                args=(service, stop_polling),
+                name="github-release-poller",
+                daemon=True,
+            )
+            poller.start()
+            try:
+                httpd.serve_forever()
+            finally:
+                stop_polling.set()
     except OSError as e:
         if e.errno == 98:  # Address already in use
             logger.error(f"Port {port} is already in use. Please:")

@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import pty
+import socket
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,73 @@ class PublicLatestTests(unittest.TestCase):
         )
         self.assertEqual(status, 201)
         self.assertEqual(response["status"], "published")
+
+    def _download_response(self, adapter, method, path):
+        if adapter == "django":
+            with patch("release_api.views.get_service", return_value=self.service):
+                response = Client().generic(method, path)
+                body = b"".join(response.streaming_content) if response.streaming else response.content
+                return response.status_code, response.headers, body
+
+        handler = type("DownloadHandler", (ApiHandler,), {"service": self.service, "rbac": RBAC({})})
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(3)
+            client.sendall(f"{method} {path} HTTP/1.0\r\nHost: testserver\r\n\r\n".encode())
+            client.shutdown(socket.SHUT_WR)
+            handler(server, ("127.0.0.1", 12345), None)
+            server.shutdown(socket.SHUT_WR)
+            # 直接读取报文，避免 HTTP 客户端自动忽略 HEAD 的意外响应正文。
+            with client.makefile("rb") as reply:
+                status = int(reply.readline().split()[1])
+                headers = http.client.parse_headers(reply)
+                return status, headers, reply.read()
+
+    def test_public_head_matches_get_without_opening_download_stream(self) -> None:
+        paths = (
+            "/api/downloads/heyue/versions.json",
+            "/api/downloads/heyue/stable/latest.json",
+            "/api/downloads/heyue/1.0.2/manifest.json",
+            "/api/downloads/heyue/1.0.2/SHA256SUMS",
+            "/api/downloads/heyue/v1.0.2/heyue-python-1.0.2.tar.gz",
+            "/releases/heyue/stable/versions.json",
+            "/releases/heyue/stable/latest.json",
+            "/releases/heyue/v1.0.2/manifest.json",
+            "/releases/heyue/v1.0.2/SHA256SUMS",
+            "/releases/heyue/v1.0.2/heyue-python-1.0.2.tar.gz",
+        )
+        for path in paths:
+            for adapter in ("django", "lightweight"):
+                with self.subTest(path=path, adapter=adapter):
+                    status, headers, body = self._download_response(adapter, "GET", path)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Content-Length"], str(len(body)))
+                    self.assertEqual(headers["X-Fuwu-SHA256"], safe_digest(body))
+                    with patch.object(self.service, "open_public_download") as stream:
+                        status, head, head_body = self._download_response(adapter, "HEAD", path)
+                    stream.assert_not_called()
+                    self.assertEqual(status, 200)
+                    self.assertEqual(head_body, b"")
+                    for name in ("Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "X-Fuwu-SHA256"):
+                        self.assertEqual(head[name], headers[name])
+
+    def test_public_head_checks_storage_and_omits_error_body(self) -> None:
+        key = "releases/heyue/v1.0.2/heyue-python-1.0.2.tar.gz"
+        body, _ = self.store.objects.pop(key)
+        with patch.object(self.store, "get_object") as get_object:
+            for adapter in ("django", "lightweight"):
+                for path in ("/" + key, "/api/downloads/heyue/1.0.2/heyue-python-1.0.2.tar.gz"):
+                    with self.subTest(adapter=adapter, path=path):
+                        status, headers, result = self._download_response(adapter, "HEAD", path)
+                        self.assertEqual((status, result), (404, b""))
+                        self.assertEqual(headers["Cache-Control"], "no-store")
+                        with patch.dict(self.store.objects, {key: (body, "0" * 64)}):
+                            status, _, result = self._download_response(adapter, "HEAD", path)
+                            self.assertEqual((status, result), (502, b""))
+                        status, headers, _ = self._download_response(adapter, "POST", path)
+                        self.assertEqual(status, 405)
+                        self.assertEqual(headers["Allow"], "GET, HEAD")
+            get_object.assert_not_called()
 
     def test_service_binds_latest_to_active_published_release(self) -> None:
         descriptor = self.service.public_latest_download("heyue", "stable")

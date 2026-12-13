@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import logging
 import mimetypes
+import os
+import shutil
+import stat
 import threading
 import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ReleaseError
-from .github_releases import discover_latest_release, stage_remote_release
+from .github_releases import discover_latest_release, discover_releases_after, stage_remote_release
 from .object_store import ObjectStore, S3ObjectStore
 from .projects import normalize_repository, validate_project_id
 from .repository import SQLiteRepository
+from .runtime_config import release_sync_directory
 from .staging import read_staging_bundle
 from .validation import (
     CHANNELS,
@@ -37,11 +44,49 @@ class ReleaseService:
         self.staging_dir = Path(staging_dir)
         self.staging_dir.mkdir(parents=True, exist_ok=True)
         self.prefix = prefix.strip("/")
-        self._mutation_lock = threading.RLock()
+        self._mutation_lock = threading.Lock()
+
+    @contextmanager
+    def mutation(self, *, wait: bool = True):
+        """同一安装目录中的发布和配置写入串行执行，管理请求可在忙时直接返回。"""
+        if not self._mutation_lock.acquire(blocking=wait):
+            raise ReleaseError("release_mutation_in_progress", "release operation in progress", 409)
+        try:
+            with self._cross_process_mutation_lock(wait=wait):
+                yield
+        finally:
+            self._mutation_lock.release()
+
+    @contextmanager
+    def _cross_process_mutation_lock(self, *, wait: bool = True):
+        lock_path = release_sync_directory() / "mutation.lock"
+        try:
+            lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent = lock_path.parent.lstat()
+            if (not stat.S_ISDIR(parent.st_mode)
+                    or (os.geteuid() == 0 and (parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o700))):
+                raise ReleaseError("release_lock_unavailable", "release mutation lock is unavailable", 503)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(lock_path, flags, 0o600)
+        except OSError:
+            raise ReleaseError("release_lock_unavailable", "release mutation lock is unavailable", 503) from None
+        try:
+            info = os.fstat(descriptor)
+            if (not stat.S_ISREG(info.st_mode)
+                    or (os.geteuid() == 0 and (info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600))):
+                raise ReleaseError("release_lock_unavailable", "release mutation lock is unavailable", 503)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise ReleaseError("release_mutation_in_progress", "release operation in progress", 409) from None
+            yield
+        finally:
+            # 关闭本次独占的描述符即可释放文件锁。
+            os.close(descriptor)
 
     def create_project(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
         """Register metadata; HTTP adapters enforce projects.manage."""
-        with self._mutation_lock, self.repository.atomic():
+        with self.mutation(), self.repository.atomic():
             project = self.repository.create_project(request)
             self.repository.audit_event("project_created", project_id=project["id"], version=None, channel=None, actor=actor, request_id=request_id, details={"status": "created", "repository": project["repository"]})
             return 201, project
@@ -52,6 +97,9 @@ class ReleaseService:
         version = validate_version(version)
         name = safe_relative_path(name)
         if "/" in name:
+            raise ReleaseError("object_not_found", "download object was not found", 404)
+        registered = self.repository.get_project(project)
+        if not registered or not registered["active"]:
             raise ReleaseError("object_not_found", "download object was not found", 404)
         release = self.repository.get_release(project, version, "stable")
         if not release or release.get("status") != "published":
@@ -85,6 +133,8 @@ class ReleaseService:
         if len(relative) != 3 or not relative[0] or not relative[1] or not relative[2]:
             raise ReleaseError("object_not_found", "download object was not found", 404)
         project, version_or_channel, name = relative
+        if version_or_channel == "stable" and name == "versions.json":
+            return self.public_versions(project), True
         if version_or_channel in CHANNELS and name == "latest.json":
             try:
                 return self.public_latest_download(project, version_or_channel), True
@@ -143,6 +193,50 @@ class ReleaseService:
         })
         return {"name": "versions.json", "key": f"{self.prefix}/{project}/stable/versions.json", "size": len(body), "sha256": safe_digest(body), "body": body}
 
+    @staticmethod
+    def _head_matches(head: Mapping[str, Any] | None, digest: str, size: int) -> bool:
+        return bool(head and head.get("sha256") == digest and head.get("size") == size)
+
+    def _verified_manifest(self, release: Mapping[str, Any], registered: Mapping[str, Any], *,
+                           verify_artifacts: bool = False) -> bytes:
+        """对照登记信息、发行记录和存储原文，确保读取和回滚使用同一份清单。"""
+        manifest = release["manifest"]
+        project = registered["id"]
+        try:
+            version = validate_version(release["version"])
+            _, key, _ = self._keys(project, version, release["channel"])
+            repository = project_value(normalize_repository, registered["repository"])
+            valid = (
+                release["project_id"] == project
+                and release["manifest_key"] == key
+                and release["status"] == "published"
+                and isinstance(manifest, Mapping)
+                and manifest.get("project") == project
+                and project_value(normalize_repository, release["repository"]) == repository
+                and project_value(normalize_repository, manifest.get("repository")) == repository
+                and manifest.get("version") == version
+                and manifest.get("tag") == release["tag"]
+                and manifest.get("revision") == release["revision"]
+                and str(manifest["releaseId"]) == str(release["release_id"])
+                and manifest.get("publishedAt") == release["published_at"]
+                and "verificationSource" in manifest
+            )
+        except (ReleaseError, KeyError, TypeError):
+            valid = False
+        if not valid:
+            raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
+        expected = json_bytes(manifest)
+        if verify_artifacts:
+            verified = self._release_objects_verified(release)
+        else:
+            verified = self._head_matches(self.store.head_object(key), safe_digest(expected), len(expected))
+        if not verified:
+            raise ReleaseError("storage_verification_failed", "release object verification failed", 502)
+        body = self.store.get_object(key)
+        if body != expected:
+            raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
+        return body
+
     def public_latest_download(self, project: str, channel: str) -> dict[str, Any]:
         """按数据库发行绑定解析当前 stable 指针，并返回存储中的原始字节。
 
@@ -179,13 +273,10 @@ class ReleaseService:
             raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
 
         try:
-            manifest_head = self.store.head_object(manifest_key)
-            manifest_body = self.store.get_object(manifest_key)
-            if manifest_head.get("sha256") != safe_digest(manifest_body) or int(manifest_head.get("size", -1)) != len(manifest_body):
-                raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
+            manifest_body = self._verified_manifest(release, registered)
             pointer_head = self.store.head_object(latest_key)
             pointer_body = self.store.get_object(latest_key)
-            if pointer_head.get("sha256") != safe_digest(pointer_body) or int(pointer_head.get("size", -1)) != len(pointer_body):
+            if not self._head_matches(pointer_head, safe_digest(pointer_body), len(pointer_body)):
                 raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
             pointer = json.loads(pointer_body)
         except ReleaseError as error:
@@ -197,34 +288,7 @@ class ReleaseService:
 
         if not isinstance(pointer, Mapping):
             raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
-        manifest_digest = safe_digest(manifest_body)
-        if manifest_body != json_bytes(release["manifest"]):
-            raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
-        manifest = release["manifest"]
-        if (
-            not isinstance(manifest, Mapping)
-            or manifest.get("project") != project
-            or manifest.get("repository") != registered["repository"]
-            or manifest.get("version") != version
-            or manifest.get("tag") != release["tag"]
-            or manifest.get("revision") != release["revision"]
-            or str(manifest.get("releaseId")) != str(release["release_id"])
-        ):
-            raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
-        expected_pointer = {
-            "schemaVersion": 1,
-            "project": project,
-            "channel": channel,
-            "version": release["version"],
-            "tag": release["tag"],
-            "revision": release["revision"],
-            "releaseId": manifest["releaseId"],
-            "manifestKey": manifest_key,
-            "manifestSha256": manifest_digest,
-            "publishedAt": release["published_at"],
-            "immutable": True,
-            "verificationSource": manifest.get("verificationSource"),
-        }
+        expected_pointer = self._latest_pointer(release["manifest"], manifest_key, safe_digest(manifest_body), channel=channel)
         if json_bytes(pointer) != json_bytes(expected_pointer):
             raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
         return {
@@ -234,6 +298,14 @@ class ReleaseService:
             "sha256": safe_digest(pointer_body),
             "body": pointer_body,
         }
+
+    def verify_public_download_head(self, descriptor: Mapping[str, Any]) -> None:
+        """已生成正文的清单和指针可直接应答，其余制品只检查存储元数据。"""
+        if isinstance(descriptor.get("body"), bytes):
+            return
+        head = self.store.head_object(descriptor["key"])
+        if not self._head_matches(head, descriptor["sha256"], descriptor["size"]):
+            raise ReleaseError("storage_verification_failed", "download object verification failed", 502)
 
     def open_public_download(self, descriptor: Mapping[str, Any]):
         """Open a published asset for streaming without exposing storage credentials."""
@@ -246,7 +318,7 @@ class ReleaseService:
 
     def update_project(self, project_id: str, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
         """Change display metadata/active only; repository binding is immutable."""
-        with self._mutation_lock, self.repository.atomic():
+        with self.mutation(wait=False), self.repository.atomic():
             project = self.repository.update_project(project_id, request)
             self.repository.audit_event("project_updated", project_id=project["id"], version=None, channel=None, actor=actor, request_id=request_id, details={"status": "updated", "changed_fields": sorted(request), "active": project["active"]})
             return 200, project
@@ -282,29 +354,46 @@ class ReleaseService:
             return existing
         return self.store.head_object(key)
 
-    def _put_release_manifest(self, key: str, candidate: Mapping[str, Any]) -> tuple[dict[str, Any], bytes]:
-        """Reuse the original immutable bytes when only the target channel differs.
+    @staticmethod
+    def _publication_metadata(candidate: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+        """补齐缺省时间并兼容历史仓库写法，保留调用方显式指定的值用于冲突检查。"""
+        result = dict(candidate)
+        for field in ("publishedAt", "verifiedAt"):
+            if not isinstance(stored.get(field), str) or not stored[field].strip():
+                raise ReleaseError("immutable_object_conflict", "immutable manifest timestamp is invalid", 409)
+            result.setdefault(field, stored[field])
+        try:
+            repository = project_value(normalize_repository, stored.get("repository"))
+        except ReleaseError:
+            raise ReleaseError("immutable_object_conflict", "immutable manifest repository is invalid", 409) from None
+        if repository == candidate["repository"]:
+            result["repository"] = stored["repository"]
+        return result
 
-        Older manifests retain their source channel. Conditional creation and
-        full HEAD/GET verification prevent a promotion from overwriting them.
-        """
-        candidate_body = json_bytes(candidate)
+    def _put_release_manifest(self, key: str, candidate: Mapping[str, Any]) -> tuple[dict[str, Any], bytes]:
+        """条件创建清单，跨渠道推广及失败重试沿用已落盘的原始字节。"""
+        timestamp = now_iso()
+        candidate_body = json_bytes({"publishedAt": timestamp, "verifiedAt": timestamp, **candidate})
+        created = False
         try:
             self.store.put_object(key, candidate_body, content_type="application/json", sha256=safe_digest(candidate_body), if_none_match=True)
+            created = True
         except ReleaseError as error:
             if error.code != "object_precondition_failed":
                 raise
         head = self.store.head_object(key)
         body = self.store.get_object(key)
-        if head.get("sha256") != safe_digest(body) or head.get("size") != len(body):
+        if (created and body != candidate_body) or not self._head_matches(head, safe_digest(body), len(body)):
             raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
         try:
             stored = json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ReleaseError("immutable_object_conflict", "immutable object already exists with different content", 409) from None
-        expected = {name: value for name, value in candidate.items() if name != "channel"}
-        actual = {name: value for name, value in stored.items() if name != "channel"} if isinstance(stored, dict) else None
-        if json_bytes(actual) != json_bytes(expected):
+        if not isinstance(stored, dict) or stored.get("channel") not in ("stable", "beta"):
+            raise ReleaseError("immutable_object_conflict", "immutable object already exists with different content", 409)
+        expected = self._publication_metadata(candidate, stored)
+        expected["channel"] = stored.get("channel")
+        if json_bytes(expected) != body:
             raise ReleaseError("immutable_object_conflict", "immutable object already exists with different content", 409)
         return stored, body
 
@@ -406,7 +495,7 @@ class ReleaseService:
 
 
     def publish(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
-        with self._mutation_lock:
+        with self.mutation():
             return self._publish(request, actor=actor, request_id=request_id)
 
     def stage_remote_release(self, request: Mapping[str, Any], *, actor: str, request_id: str,
@@ -417,7 +506,7 @@ class ReleaseService:
         path.  The optional token is supplied by a server-side authorization
         store; it is intentionally not accepted as part of ``request``.
         """
-        with self._mutation_lock:
+        with self.mutation():
             return self._stage_remote_release(request, actor=actor, request_id=request_id,
                                               github_token=github_token, project_id=project_id)
 
@@ -452,9 +541,46 @@ class ReleaseService:
         github_token: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Publish a newer formal GitHub release through protected staging."""
+        channel = validate_channel(channel)
+        with self.mutation():
+            project_id, repository = self._sync_project(project_id, repository)
+            discovered = self._discover_latest_github_release(repository, github_token=github_token)
+            return self._publish_discovered_release(
+                project_id, repository, channel, discovered,
+                actor=actor, request_id=request_id, github_token=github_token,
+            )
+
+    def sync_new_github_releases(
+        self, project_id: str, repository: str, *, channel: str = "stable", github_token: str | None = None
+    ) -> None:
+        """按数值版本升序发布该项目的所有新正式版。"""
+        channel = validate_channel(channel)
+        with self.mutation():
+            project_id, repository = self._sync_project(project_id, repository)
+            published_versions = self.repository.list_published_versions(project_id, channel)
+            # 回滚不能让已发布过的版本再次被当成新版本。
+            minimum_version = max(
+                (tuple(int(part) for part in version.split(".")) for version in published_versions),
+                default=(),
+            )
+        # 远端分页与清单读取不占用写锁，每次发布前重新核对项目状态与频道指针。
+        for discovered in discover_releases_after(repository, minimum_version, github_token=github_token):
+            with self.mutation():
+                self._sync_project(project_id, repository)
+                status, _ = self._publish_discovered_release(
+                    project_id, repository, channel, discovered,
+                    actor="github-release-poller", request_id="poll-" + uuid.uuid4().hex,
+                    github_token=github_token,
+                )
+                if status == 201:
+                    logging.getLogger(__name__).info(
+                        "Scheduled GitHub release published project=%s version=%s channel=%s",
+                        project_id, discovered["version"], channel,
+                    )
+
+    def _sync_project(self, project_id: str, repository: str) -> tuple[str, str]:
         project_id = project_value(validate_project_id, project_id)
         repository = project_value(normalize_repository, repository)
-        channel = validate_channel(channel)
         registered = self.repository.get_project(project_id)
         if registered is None:
             raise ReleaseError("project_not_found", "project was not found", 404)
@@ -462,53 +588,83 @@ class ReleaseService:
             raise ReleaseError("project_inactive", "project is inactive", 403)
         if registered["repository"].lower() != repository:
             raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
-        with self._mutation_lock:
-            discovered = self._discover_latest_github_release(repository, github_token=github_token)
-            latest = {key: value for key, value in discovered.items() if not key.startswith("_")}
-            latest["project"] = project_id
-            version = discovered["version"]
-            version_key = tuple(int(part) for part in version.split("."))
+        return project_id, repository
 
-            pointer = self.repository.get_latest(project_id, channel)
-            if pointer and tuple(int(part) for part in pointer["version"].split(".")) > version_key:
-                return 200, {"status": "current_newer", "latest": latest, "current": {"version": pointer["version"]}}
+    def _publish_discovered_release(
+        self,
+        project_id: str,
+        repository: str,
+        channel: str,
+        discovered: Mapping[str, Any],
+        *,
+        actor: str,
+        request_id: str,
+        github_token: str | None,
+    ) -> tuple[int, dict[str, Any]]:
+        latest = {key: value for key, value in discovered.items() if not key.startswith("_")}
+        latest["project"] = project_id
+        version = discovered["version"]
+        version_key = tuple(int(part) for part in version.split("."))
 
-            existing = self.repository.get_release(project_id, version, channel)
-            if existing:
-                remote_entries = _asset_entries(discovered["_manifest"].get("assets"))
-                published_entries = _asset_entries(existing["manifest"].get("assets"))
+        pointer = self.repository.get_latest(project_id, channel)
+        if pointer and tuple(int(part) for part in pointer["version"].split(".")) > version_key:
+            return 200, {"status": "current_newer", "latest": latest, "current": {"version": pointer["version"]}}
 
-                def signature(entries: list[dict[str, Any]]) -> list[tuple[str, Any, str]]:
-                    return sorted(
-                        (entry["path"], entry.get("size"), str(entry.get("sha256", "")).lower())
-                        for entry in entries
-                    )
+        existing = self.repository.get_release(project_id, version, channel)
+        if existing:
+            remote_entries = _asset_entries(discovered["_manifest"].get("assets"))
+            published_entries = _asset_entries(existing["manifest"].get("assets"))
 
-                same_release = (
-                    existing["repository"].lower() == repository
-                    and str(existing["release_id"]) == str(discovered["releaseId"])
-                    and existing["tag"] == discovered["tag"]
-                    and existing["revision"] == discovered["revision"]
-                    and signature(remote_entries) == signature(published_entries)
+            def signature(entries: list[dict[str, Any]]) -> list[tuple[str, Any, str]]:
+                return sorted(
+                    (entry["path"], entry.get("size"), str(entry.get("sha256", "")).lower())
+                    for entry in entries
                 )
-                if not same_release:
-                    raise ReleaseError("release_conflict", "same version already has different release content", 409)
-                return 200, {"status": "already_published", "latest": latest, "release": self._public_release(existing)}
 
-            staging_ref = "sync-" + uuid.uuid4().hex
-            self._stage_remote_release(
-                {
-                    "repository": repository,
-                    "tag": discovered["tag"],
-                    "staging_ref": staging_ref,
-                    "assets": discovered["assetNames"],
-                    "manifest": discovered["_manifest"],
-                },
-                actor=actor,
-                request_id=request_id + "-stage",
-                github_token=github_token,
-                project_id=project_id,
+            same_release = (
+                project_value(normalize_repository, existing["repository"]) == repository
+                and str(existing["release_id"]) == str(discovered["releaseId"])
+                and existing["tag"] == discovered["tag"]
+                and existing["revision"] == discovered["revision"]
+                and signature(remote_entries) == signature(published_entries)
+                and all(
+                    discovered["_manifest"][field] == existing["manifest"].get(field)
+                    for field in ("publishedAt", "verifiedAt") if field in discovered["_manifest"]
+                )
             )
+            if not same_release:
+                raise ReleaseError("release_conflict", "same version already has different release content", 409)
+            # 重启后可能只剩数据库记录。校验实际对象，同时保留人工回滚后的指针。
+            if not self._release_objects_verified(existing) or not pointer:
+                raise ReleaseError("storage_verification_failed", "published objects are unavailable", 502)
+            if pointer["version"] == version:
+                manifest = existing["manifest"]
+                expected = self._latest_pointer(
+                    manifest, existing["manifest_key"], safe_digest(json_bytes(manifest)), channel=channel,
+                )
+                _, _, latest_key = self._keys(project_id, version, channel)
+                snapshot = self._pointer_snapshot(latest_key)
+                if (pointer["release_pk"] != existing["id"] or pointer["pointer_key"] != latest_key
+                        or pointer["digest"] != existing["digest"] or not snapshot
+                        or snapshot["body"] != json_bytes(expected)):
+                    raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
+            return 200, {"status": "already_published", "latest": latest, "release": self._public_release(existing)}
+
+        staging_ref = "sync-" + uuid.uuid4().hex
+        self._stage_remote_release(
+            {
+                "repository": repository,
+                "tag": discovered["tag"],
+                "staging_ref": staging_ref,
+                "assets": discovered["assetNames"],
+                "manifest": discovered["_manifest"],
+            },
+            actor=actor,
+            request_id=request_id + "-stage",
+            github_token=github_token,
+            project_id=project_id,
+        )
+        try:
             _, published = self._publish(
                 {
                     "project": project_id,
@@ -521,8 +677,10 @@ class ReleaseService:
                 actor=actor,
                 request_id=request_id,
             )
-            return 201, {"status": "published", "latest": latest, "release": published["release"]}
-
+        finally:
+            # 只清理本次同步生成的临时目录。
+            shutil.rmtree(self.staging_dir / staging_ref, ignore_errors=True)
+        return 201, {"status": "published", "latest": latest, "release": published["release"]}
 
     def _publish(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
         allowed = {"project", "channel", "version", "tag", "revision", "staging_ref", "job_ref", "requestId"}
@@ -565,18 +723,22 @@ class ReleaseService:
             request_id=request_id,
             details={"jobId": request_id, "status": "validated", "progress": 100},
         )
-        release_digest = safe_digest(json_bytes(manifest) + sums_bytes)
         existing = self.repository.get_release(project, version, channel)
         if existing:
+            manifest = self._publication_metadata(manifest, existing["manifest"])
+            release_digest = safe_digest(json_bytes(manifest) + sums_bytes)
             if existing["digest"] != release_digest:
                 self.repository.audit_event("publish_failed", project_id=project, version=version, channel=channel, actor=actor, request_id=request_id, details={"jobId": request_id, "status": "failed", "progress": 0, "reason": "release_conflict", "digest": release_digest})
                 raise ReleaseError("release_conflict", "same version already has a different digest", 409)
+            if existing["status"] != "published" or not self._release_objects_verified(existing):
+                raise ReleaseError("storage_verification_failed", "published object verification failed", 502)
             response = {"status": "idempotent", "release": self._public_release(existing)}
             self.repository.idempotency_put(request_id, "publish", 200, response, **{key: value for key, value in scope.items() if key != "operation"})
             return 200, response
         immutable, manifest_key, latest_key = self._keys(project, version, channel)
         sums_key = f"{immutable}/SHA256SUMS"
         artifact_rows: list[dict[str, Any]] = []
+        release_digest = None
         try:
             # Upload each asset under its immutable prefix and immediately verify a HEAD digest.
             for entry in entries:
@@ -626,6 +788,8 @@ class ReleaseService:
                 if grouped:
                     published["assets"][group] = grouped[0] if len(grouped) == 1 else grouped
             published, manifest_body = self._put_release_manifest(manifest_key, published)
+            # 用实际存储的时间计算发行摘要，首次发布和跨进程重试的输入由此保持一致。
+            release_digest = safe_digest(json_bytes(self._publication_metadata(manifest, published)) + sums_bytes)
             release_pk = uuid.uuid4().hex
             for row in artifact_rows:
                 row["release_id"] = release_pk
@@ -641,11 +805,11 @@ class ReleaseService:
             self._finalize_pointer(latest_key, pointer_body, finalize, operation="publish", project=project, version=version, channel=channel, actor=actor, request_id=request_id)
             return 201, response
         except ReleaseError:
-            self.repository.audit_event("publish_failed", project_id=project, version=version, channel=channel, actor=actor, request_id=request_id, details={"jobId": request_id, "status": "failed", "progress": 0, "digest": release_digest})
+            self.repository.audit_event("publish_failed", project_id=project, version=version, channel=channel, actor=actor, request_id=request_id, details={"jobId": request_id, "status": "failed", "progress": 0, "digest": release_digest or safe_digest(json_bytes(manifest) + sums_bytes)})
             raise
 
     def rollback(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
-        with self._mutation_lock:
+        with self.mutation():
             return self._rollback(request, actor=actor, request_id=request_id)
 
     def _rollback(self, request: Mapping[str, Any], *, actor: str, request_id: str) -> tuple[int, dict[str, Any]]:
@@ -669,23 +833,22 @@ class ReleaseService:
             target = self.repository.get_release_by_id(str(request["release_id"]))
         elif request.get("version"):
             target = self.repository.get_release(project, validate_version(request["version"]), channel)
-        if not target or target["project_id"] != project or target["channel"] != channel:
+        if not target or target["project_id"] != project or target["channel"] != channel or target["status"] != "published":
             raise ReleaseError("release_not_found", "target release was not found", 404)
+        registered = self.repository.get_project(project)
+        if not registered or not registered["active"]:
+            raise ReleaseError("project_inactive", "project is inactive", 403)
         before = self.repository.get_latest(project, channel)
         manifest_key = target["manifest_key"]
-        manifest_head = self.store.head_object(manifest_key)
-        manifest_body = self.store.get_object(manifest_key)
-        if manifest_head.get("sha256") != safe_digest(manifest_body):
-            raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
-        manifest = json.loads(manifest_body)
         pointer_key = self._keys(project, target["version"], channel)[2]
-        pointer = json_bytes(self._latest_pointer(manifest, manifest_key, safe_digest(manifest_body), channel=channel))
         response = {"status": "rolled_back", "job": {"id": request_id, "operation": "rollback", "status": "rolled_back", "progress": 100}, "before": {"version": before["version"], "digest": before["digest"]} if before else None, "after": {"version": target["version"], "digest": target["digest"], "channel": channel}}
         def finalize():
             self.repository.set_latest({"project_id": project, "channel": channel, "release_pk": target["id"], "version": target["version"], "digest": target["digest"], "pointer_key": pointer_key, "updated_at": now_iso()})
             self.repository.audit_event("rollback", project_id=project, version=target["version"], channel=channel, actor=actor, request_id=request_id, details={"jobId": request_id, "status": "rolled_back", "progress": 100, "before": {"version": before["version"], "digest": before["digest"]} if before else None, "after": {"version": target["version"], "digest": target["digest"]}, "reason": reason[:500], "pointer_key": pointer_key})
             self.repository.idempotency_put(request_id, "rollback", 200, response, **{key: value for key, value in scope.items() if key != "operation"})
         try:
+            manifest_body = self._verified_manifest(target, registered, verify_artifacts=True)
+            pointer = json_bytes(self._latest_pointer(target["manifest"], manifest_key, safe_digest(manifest_body), channel=channel))
             self._finalize_pointer(pointer_key, pointer, finalize, operation="rollback", project=project, version=target["version"], channel=channel, actor=actor, request_id=request_id)
         except ReleaseError:
             self.repository.audit_event("rollback_failed", project_id=project, version=target["version"], channel=channel, actor=actor, request_id=request_id, details={"jobId": request_id, "status": "failed", "progress": 0, "before": response["before"], "after": response["after"], "pointer_key": pointer_key})
@@ -716,6 +879,45 @@ class ReleaseService:
             },
         }
 
+    def _object_heads(self, keys: list[str]) -> dict[str, Mapping[str, Any] | None]:
+        """跨渠道共享的对象只检查一次，各发行分别核对自己的预期值。"""
+        def read_head(key: str) -> Mapping[str, Any] | None:
+            try:
+                if isinstance(self.store, S3ObjectStore):
+                    return self.store.head_object(key, timeout=2.0)
+                return self.store.head_object(key)
+            except (ReleaseError, OSError, ValueError, TypeError):
+                return None
+
+        unique_keys = dict.fromkeys(keys)
+        if not unique_keys:
+            return {}
+        with ThreadPoolExecutor(max_workers=min(16, len(unique_keys))) as executor:
+            return dict(zip(unique_keys, executor.map(read_head, unique_keys), strict=True))
+
+    def _release_objects_verified(
+        self, release: Mapping[str, Any], artifacts: list[dict[str, Any]] | None = None,
+        heads: Mapping[str, Mapping[str, Any] | None] | None = None,
+    ) -> bool:
+        if artifacts is None:
+            artifacts = self.repository.list_artifacts(release["id"])
+        manifest = release["manifest"]
+        checksums = manifest.get("checksums") if isinstance(manifest, Mapping) else None
+        if not isinstance(checksums, Mapping) or not isinstance(checksums.get("entries"), Mapping):
+            return False
+        # 单独核对清单列出的制品集合，避免数据库缺少一行时剩余对象仍全部通过。
+        expected = {**checksums["entries"], "SHA256SUMS": checksums.get("sha256")}
+        if expected != {item["name"]: item["sha256"] for item in artifacts}:
+            return False
+        if heads is None:
+            heads = self._object_heads([release["manifest_key"], *(item["object_key"] for item in artifacts)])
+        body = json_bytes(manifest)
+        return (
+            self._head_matches(heads.get(release["manifest_key"]), safe_digest(body), len(body))
+            and all(self._head_matches(heads.get(item["object_key"]), item["sha256"], item["size"])
+                    for item in artifacts)
+        )
+
     def releases(self, project_id: str | None = None, channel: str | None = None, *,
                  verify_objects: bool = True) -> list[dict[str, Any]]:
         if project_id is not None:
@@ -728,33 +930,19 @@ class ReleaseService:
             for release in records
         ]
 
-        release_keys = [
-            [release["manifest_key"], *(artifact["object_key"] for artifact in artifacts)]
+        head_results = self._object_heads([
+            key
             for release, artifacts in release_artifacts
-        ]
-
-        def verify_head(key: str) -> bool:
-            try:
-                if isinstance(self.store, S3ObjectStore):
-                    self.store.head_object(key, timeout=2.0)
-                else:
-                    self.store.head_object(key)
-            except ReleaseError:
-                return False
-            return True
-
-        unique_keys = dict.fromkeys(key for keys in release_keys for key in keys)
-        head_results: dict[str, bool] = {}
-        if verify_objects and unique_keys:
-            with ThreadPoolExecutor(max_workers=min(16, len(unique_keys))) as executor:
-                head_results = dict(zip(unique_keys, executor.map(verify_head, unique_keys), strict=True))
+            for key in [release["manifest_key"], *(artifact["object_key"] for artifact in artifacts)]
+        ]) if verify_objects else {}
 
         result = []
-        for (release, artifacts), keys in zip(release_artifacts, release_keys, strict=True):
+        for release, artifacts in release_artifacts:
             latest = self.repository.get_latest(release["project_id"], release["channel"])
             item = {**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]}
             if verify_objects:
-                item["objectHeadStatus"] = "verified" if all(head_results[key] for key in keys) else "unverified"
+                verified = self._release_objects_verified(release, artifacts, head_results)
+                item["objectHeadStatus"] = "verified" if verified else "unverified"
             result.append(item)
         return result
 

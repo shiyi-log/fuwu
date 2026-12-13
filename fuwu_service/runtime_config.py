@@ -32,6 +32,17 @@ def runtime_root(env: Mapping[str, str] | None = None) -> Path:
     return path.resolve()
 
 
+def release_sync_directory() -> Path:
+    """发布任务与所有写操作共用一个稳定的状态目录。"""
+    configured = os.environ.get("FUWU_RELEASE_SYNC_DIR")
+    if not configured:
+        return runtime_root() / "data" / "release-sync"
+    path = Path(configured).expanduser()
+    if not path.is_absolute():
+        raise ReleaseError("invalid_config", "release sync directory must be absolute", 503)
+    return path
+
+
 def config_path(value: str | Path | None = None, *, env: Mapping[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
     if value is None:

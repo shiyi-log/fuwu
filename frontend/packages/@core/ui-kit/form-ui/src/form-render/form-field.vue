@@ -12,6 +12,7 @@ import {
   nextTick,
   onUnmounted,
   ref,
+  toRaw,
   useTemplateRef,
   watch,
 } from 'vue';
@@ -117,7 +118,7 @@ const labelStyle = computed(() => {
 });
 
 const currentRules = computed(() => {
-  return dynamicRules.value || rules;
+  return toRaw(dynamicRules.value || rules);
 });
 
 const visible = computed(() => {

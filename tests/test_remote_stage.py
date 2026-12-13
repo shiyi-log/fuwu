@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fuwu_service.core import MemoryObjectStore, ReleaseError, ReleaseService, SQLiteRepository, _GitHubRedirectHandler
+from fuwu_service.github_releases import discover_releases_after
 
 
 class _Response:
@@ -259,6 +260,52 @@ class RemoteStageTests(unittest.TestCase):
         self.assertEqual(discovered["manifest"]["verificationSource"], "heyue-release-storage")
         self.assertNotIn("_release", discovered)
         self.assertNotIn("_assetMap", discovered)
+
+    def test_discover_new_versions_orders_all_pages_before_fetching_manifests(self) -> None:
+        releases = [
+            {
+                "tag_name": f"v{version}",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {"name": "manifest.json", "id": asset_id},
+                    {"name": "package.tar.gz", "id": 101},
+                    {"name": "SHA256SUMS", "id": 102},
+                ],
+            }
+            for version, asset_id in (("1.0.10", 10), ("1.0.8", 8), ("1.0.9", 9))
+        ]
+        first_page = [
+            releases[0],
+            {**releases[0], "tag_name": "v1.1.0", "draft": True},
+            {**releases[0], "tag_name": "v1.2.0", "prerelease": True},
+            {**releases[0], "tag_name": "not-semver"},
+            *[releases[1]] * 96,
+        ]
+        manifests = {
+            f"/assets/{asset_id}": {
+                **self.manifest,
+                "tag": f"v1.0.{asset_id}",
+                "version": f"1.0.{asset_id}",
+            }
+            for asset_id in (9, 10)
+        }
+
+        def open_asset(request, timeout):
+            url = request.full_url
+            if url.endswith("?per_page=100"):
+                return _Response(json.dumps(first_page).encode())
+            if url.endswith("&page=2"):
+                return _Response(json.dumps([releases[2]]).encode())
+            manifest = manifests[url[url.index("/assets/"):]]
+            return _Response(json.dumps(manifest).encode())
+
+        with patch("fuwu_service.github_releases.urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = open_asset
+            discovered = list(discover_releases_after("owner/repository", (1, 0, 8)))
+
+        self.assertEqual([release["version"] for release in discovered], ["1.0.9", "1.0.10"])
+        self.assertEqual(opener.return_value.open.call_count, 4)
 
     def test_stage_latest_discovers_and_stages_formal_release(self) -> None:
         latest_manifest = {**self.manifest, "version": "1.0.14", "tag": "v1.0.14"}

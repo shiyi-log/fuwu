@@ -1,15 +1,29 @@
+// @vitest-environment happy-dom
 import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue';
 import type { App } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+if (!globalThis.sessionStorage) {
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, 'sessionStorage', { value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+    clear: () => values.clear(),
+  } });
+}
 
 const api = vi.hoisted(() => ({
   getLatestGitHubReleaseApi: vi.fn(), getReleaseAuditApi: vi.fn(), getReleaseListApi: vi.fn(),
   getReleaseStorageStatusApi: vi.fn(), publishReleaseApi: vi.fn(), rollbackReleaseApi: vi.fn(),
   stageRemoteReleaseApi: vi.fn(), syncLatestGitHubReleaseApi: vi.fn(),
+  getReleaseSyncJobApi: vi.fn(), getSystemSettingsApi: vi.fn(),
 }));
 const messages = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 const route = reactive({ meta: { projectId: 'heyue', projectName: 'Heyue' } });
 const permissions = ref<string[]>([]);
+const user = reactive({ userInfo: { userId: 'alice', roles: ['superadmin'] } });
+vi.mock('@vben/stores', () => ({ useUserStore: () => user }));
 vi.mock('#/api', () => api);
 vi.mock('vue-router', () => ({ useRoute: () => route }));
 vi.mock('@vben/access', () => ({ useAccess: () => ({
@@ -36,8 +50,14 @@ vi.mock('ant-design-vue', async () => {
       setup: (props, { emit, slots }) => () => h('button', { disabled: props.disabled || props.loading, onClick: () => emit('click') }, slots.default?.()),
     }),
     Card: container, Form: Object.assign(container, { Item: container }), Input: Object.assign(input, { TextArea: input }),
-    Modal: defineComponent({ props: ['open'], setup: (props, { slots }) => () => props.open ? h('section', slots.default?.()) : null }),
-    Progress: container, Select: Object.assign(select, { Option: option }), Space: container, Spin: container, Tag: container,
+    Modal: defineComponent({
+      props: ['open', 'okText'], emits: ['ok'],
+      setup: (props, { slots, emit }) => () => props.open ? h('section', [
+        ...(slots.default?.() || []),
+        h('button', { onClick: () => emit('ok') }, props.okText),
+      ]) : null,
+    }),
+    Progress: defineComponent({ props: ['percent'], setup: (props) => () => h('progress', { value: props.percent, max: 100 }) }), Select: Object.assign(select, { Option: option }), Space: container, Spin: container, Tag: container,
     Table: defineComponent({ props: ['dataSource'], setup: (props) => () => h('pre', JSON.stringify(props.dataSource)) }), message: messages,
   };
 });
@@ -52,7 +72,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function flush() {
-  for (let index = 0; index < 12; index += 1) await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
   await nextTick();
 }
 let app: App | undefined;
@@ -68,28 +88,102 @@ function button(text: string) {
 }
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks();
+  sessionStorage.clear();
+  user.userInfo.userId = 'alice';
   for (const mock of Object.values(api)) mock.mockReset();
   route.meta.projectId = 'heyue'; route.meta.projectName = 'Heyue';
   permissions.value = ['release.storage.read', 'release.storage.publish'];
+  api.getSystemSettingsApi.mockResolvedValue({ defaultChannel: 'stable' });
   api.getReleaseListApi.mockResolvedValue([]); api.getReleaseStorageStatusApi.mockResolvedValue({ reachable: true });
-  api.getReleaseAuditApi.mockResolvedValue([]); api.getLatestGitHubReleaseApi.mockResolvedValue(latest());
-  api.syncLatestGitHubReleaseApi.mockResolvedValue({ status: 'already_published', latest: latest() });
+  api.getReleaseAuditApi.mockResolvedValue([]); api.getLatestGitHubReleaseApi.mockImplementation(async (id: string) => latest(id));
+  api.syncLatestGitHubReleaseApi.mockResolvedValue(queuedJob);
+  api.getReleaseSyncJobApi.mockResolvedValue(completedJob());
 });
 afterEach(() => { app?.unmount(); app = undefined; host?.remove(); vi.useRealTimers(); });
 
-describe('发行页面自动同步', () => {
+const jobId = 'a'.repeat(32);
+const savedJobKey = 'fuwu-release-sync-job:alice:heyue:stable';
+const queuedJob = { jobId, status: 'queued', progress: 0, project: 'heyue', channel: 'stable', result: null };
+const runningJob = { ...queuedJob, status: 'running', progress: 35 };
+function completedJob(status = 'already_published', version = '1.0.14') {
+  return { ...queuedJob, status: 'succeeded', progress: 100,
+    result: { status, latest: latest('heyue', version), statusCode: status === 'published' ? 201 : 200 } };
+}
+async function switchChannel(channel: string) {
+  const select = host.querySelector('select')!;
+  select.value = channel;
+  select.dispatchEvent(new Event('change'));
+  await flush();
+}
+async function sync() {
+  button('立即检查并同步').click();
+  await flush();
+}
+
+describe('发行页面查询和手动同步', () => {
+  it('进入页面、刷新、切换频道和项目、等待十分钟都只发起查询', async () => {
+    await mount();
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue');
+    button('刷新').click();
+    await flush();
+    await switchChannel('beta');
+    route.meta.projectId = 'bark';
+    await flush();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledTimes(4);
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenLastCalledWith('bark');
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(api.getReleaseSyncJobApi).not.toHaveBeenCalled();
+  });
+
+  it('等到默认频道可用才开始读取，并将手动同步提交到 beta', async () => {
+    const settings = deferred<{ defaultChannel: string }>();
+    api.getSystemSettingsApi.mockReturnValue(settings.promise);
+    await mount();
+    expect(button('立即检查并同步').disabled).toBe(true);
+    expect(api.getReleaseListApi).not.toHaveBeenCalled();
+    settings.resolve({ defaultChannel: 'beta' });
+    await flush();
+    expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'beta', false);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    await sync();
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'beta');
+  });
+
+  it('设置读取失败时仅显示 stable，等待用户操作', async () => {
+    api.getSystemSettingsApi.mockRejectedValue({ status: 503 });
+    await mount();
+    expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable', false);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(messages.warning).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    ['published', '已自动同步 v1.0.14 到 stable'],
+    ['published', '已同步 v1.0.14 到 stable'],
     ['already_published', 'Fuwu 已包含 GitHub 最新正式版 v1.0.14'],
     ['current_newer', '已跳过降级'],
-  ])('displays %s and reloads authoritative release records', async (status, label) => {
-    api.syncLatestGitHubReleaseApi.mockResolvedValue({ status, latest: latest() });
+  ])('手动提交并展示 %s 结果，更新发行清单', async (status, label) => {
+    api.getReleaseSyncJobApi.mockResolvedValue(completedJob(status));
     api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.15', channel: 'stable', latest: true }]);
     await mount();
+    await sync();
     expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable');
-    expect(api.getReleaseListApi).toHaveBeenCalledTimes(2); expect(host.textContent).toContain(label);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledExactlyOnceWith(jobId, 'heyue', 'stable');
+    expect(api.getReleaseListApi).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain(label);
     expect(messages.success).toHaveBeenCalledTimes(status === 'published' ? 1 : 0);
   });
+
+  it.each(['published', 'already_published', 'current_newer'])('提交时已完成 %s 就不再轮询', async (status) => {
+    api.syncLatestGitHubReleaseApi.mockResolvedValue(completedJob(status));
+    await mount();
+    await sync();
+    expect(host.textContent).toContain(status === 'published' ? '已同步' : status === 'already_published' ? 'Fuwu 已包含' : '已跳过降级');
+    expect(api.getReleaseSyncJobApi).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(savedJobKey)).toBeNull();
+  });
+
   it('lets a scoped reader discover metadata without publishing', async () => {
     permissions.value = ['release.storage.read']; await mount();
     expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue');
@@ -142,49 +236,175 @@ describe('发行页面自动同步', () => {
 
     expect(host.querySelector('pre')?.textContent).toContain('verified');
   });
-  it('shows a content conflict without a success message or publication retry', async () => {
-    api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' }); await mount();
-    expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，自动发布已停止');
-    expect(messages.success).not.toHaveBeenCalled(); expect(api.publishReleaseApi).not.toHaveBeenCalled();
+  it('手动下载超时保留原 staging，再次确认前不会发布', async () => {
+    api.getSystemSettingsApi.mockResolvedValue({ defaultChannel: 'beta' });
+    const manifest = { version: '1.0.14', revision: 'a'.repeat(40) };
+    api.getLatestGitHubReleaseApi.mockResolvedValue({ ...latest(), manifest });
+    api.stageRemoteReleaseApi.mockRejectedValue({ code: 'ETIMEDOUT' });
+    await mount();
+    button('按 Tag 获取 Release').click();
+    await flush();
+    button('自动填充最新正式 Release').click();
+    await flush();
+    button('下载远端 Release').click();
+    await flush();
+    expect(api.stageRemoteReleaseApi).toHaveBeenCalledOnce();
+    const stagingRef = api.stageRemoteReleaseApi.mock.calls[0]?.[0].staging_ref;
+    expect(stagingRef).toMatch(/^job-heyue-v1\.0\.14-/);
+    expect(api.publishReleaseApi).not.toHaveBeenCalled();
+    button('提交发布任务').click();
+    await flush();
+    expect(api.publishReleaseApi).toHaveBeenCalledExactlyOnceWith({
+      project: 'heyue', channel: 'beta', tag: 'v1.0.14', ...manifest, staging_ref: stagingRef,
+    });
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(api.stageRemoteReleaseApi).toHaveBeenCalledOnce();
+  });
+
+  it('切换账号后忽略旧的默认频道响应', async () => {
+    const settings = deferred<{ defaultChannel: string }>();
+    api.getSystemSettingsApi.mockReturnValueOnce(settings.promise);
+    await mount();
+    user.userInfo.userId = 'bob';
+    await flush();
+    settings.resolve({ defaultChannel: 'beta' });
+    await flush();
+    expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable', false);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+  });
+
+  it('失败任务显示具体冲突，停止轮询和提交', async () => {
+    api.getReleaseSyncJobApi.mockResolvedValue({ ...queuedJob, status: 'failed', errorCode: 'release_conflict' });
+    await mount();
+    await sync();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容');
+    expect(messages.success).not.toHaveBeenCalled();
+    expect(api.publishReleaseApi).not.toHaveBeenCalled();
     expect(api.stageRemoteReleaseApi).not.toHaveBeenCalled();
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledOnce();
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem(savedJobKey)).toBeNull();
   });
-  it('reconciles a timed out sync with the next already-published result', async () => {
-    api.syncLatestGitHubReleaseApi.mockRejectedValueOnce({ status: 504 }); await mount();
-    expect(host.textContent).toContain('下次检查时确认发布状态');
-    api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.14', channel: 'stable', latest: true }]);
-    button('立即检查并同步').click(); await flush();
-    expect(host.textContent).toContain('Fuwu 已包含 GitHub 最新正式版 v1.0.14');
-    expect(host.querySelector('pre')?.textContent).toContain('1.0.14'); expect(api.getReleaseListApi).toHaveBeenCalledTimes(2);
+
+  it('只启动一条轮询，重新挂载时接续进度，成功只提示一次', async () => {
+    api.getReleaseSyncJobApi.mockResolvedValueOnce(runningJob).mockResolvedValueOnce(completedJob('published'));
+    await mount();
+    await sync();
+    expect(host.textContent).toContain('同步任务排队中');
+    expect(sessionStorage.getItem(savedJobKey)).toBe(jobId);
+    app?.unmount();
+    host.remove();
+    await mount();
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain('正在同步发行版本');
+    expect(host.querySelector('progress')?.value).toBe(35);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledTimes(2);
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledOnce();
+    expect(messages.success).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem(savedJobKey)).toBeNull();
   });
-  it('checks every five minutes and stops checking after leaving the page', async () => {
-    await mount(); await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
-    app?.unmount(); app = undefined; await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
+
+  it('已完成的缓存任务恢复一次，不再发起发布', async () => {
+    sessionStorage.setItem(savedJobKey, jobId);
+    api.getReleaseSyncJobApi.mockResolvedValue(completedJob('published'));
+    await mount();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(messages.success).toHaveBeenCalledOnce();
   });
-  it.each(['project', 'channel'])('discards an old sync response after changing %s and checks the new context', async (context) => {
-    const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount();
-    if (context === 'project') { route.meta.projectId = 'bark'; route.meta.projectName = 'Bark'; }
-    else { const select = host.querySelector('select')!; select.value = 'beta'; select.dispatchEvent(new Event('change')); }
-    await flush(); expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
-    pending.resolve({ status: 'published', latest: latest('heyue', '9.9.9') }); await flush();
-    expect(messages.success).not.toHaveBeenCalled(); expect(host.textContent).not.toContain('9.9.9');
-    await vi.advanceTimersByTimeAsync(0); await flush();
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenLastCalledWith(context === 'project' ? 'bark' : 'heyue', context === 'channel' ? 'beta' : 'stable');
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
+
+  it.each([401, 403, 404])('任务查询遇到 %s 时清除失效任务，其他项目可正常操作', async (status) => {
+    sessionStorage.setItem(savedJobKey, jobId);
+    api.getReleaseSyncJobApi.mockRejectedValue({ status });
+    await mount();
+    expect(sessionStorage.getItem(savedJobKey)).toBeNull();
+    expect(button('刷新').disabled).toBe(false);
+    route.meta.projectId = 'bark';
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('bark');
+    expect(button('立即检查并同步').disabled).toBe(false);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
   });
-  it('coalesces timer checks while a request is in flight', async () => {
-    const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount();
-    await vi.advanceTimersByTimeAsync(10 * 60 * 1000); expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
-    pending.resolve({ status: 'already_published', latest: latest() }); await flush(); await vi.advanceTimersByTimeAsync(0);
-    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledTimes(2);
+
+  it('网络问题仅有限次重试查询，用户重新查询后继续原任务', async () => {
+    sessionStorage.setItem(savedJobKey, jobId);
+    api.getReleaseSyncJobApi.mockRejectedValue({ status: 503 });
+    await mount();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledTimes(4);
+    expect(sessionStorage.getItem(savedJobKey)).toBe(jobId);
+    api.getReleaseSyncJobApi.mockResolvedValue(completedJob());
+    button('重新查询任务').click();
+    await flush();
+    expect(host.textContent).toContain('Fuwu 已包含');
+    expect(sessionStorage.getItem(savedJobKey)).toBeNull();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
   });
-  it('does not announce publication or reload data when a sync completes after unmount', async () => {
-    const pending = deferred<{ status: string; latest: ReturnType<typeof latest> }>();
-    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(pending.promise); await mount(); app?.unmount(); app = undefined;
-    pending.resolve({ status: 'published', latest: latest() }); await flush();
-    expect(messages.success).not.toHaveBeenCalled(); expect(api.getReleaseListApi).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+
+  it.each(['账号', '权限', '频道', '项目'])('切换%s时，旧的轮询结果不能覆盖当前页面', async (target) => {
+    const wait = deferred<ReturnType<typeof completedJob>>();
+    sessionStorage.setItem(savedJobKey, jobId);
+    api.getReleaseSyncJobApi.mockReturnValueOnce(wait.promise);
+    await mount();
+    if (target === '账号') user.userInfo.userId = 'bob';
+    if (target === '权限') permissions.value = ['release.storage.read'];
+    if (target === '项目') route.meta.projectId = 'bark';
+    if (target === '频道') await switchChannel('beta');
+    await flush();
+    wait.resolve(completedJob('published', '9.9.9'));
+    await flush();
+    expect(messages.success).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('9.9.9');
+    expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledTimes(1);
+    expect(button('刷新').disabled).toBe(false);
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+  });
+
+  it('权限被撤销时不会恢复缓存，恢复权限后继续查询', async () => {
+    permissions.value = ['release.storage.read'];
+    sessionStorage.setItem(savedJobKey, jobId);
+    await mount();
+    expect(api.getReleaseSyncJobApi).not.toHaveBeenCalled();
+    permissions.value.push('release.storage.publish');
+    await flush();
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+  });
+
+  it('提交响应迟到时只保留原频道的任务，切回后恢复查询', async () => {
+    const posted = deferred<typeof queuedJob>();
+    api.syncLatestGitHubReleaseApi.mockReturnValueOnce(posted.promise);
+    await mount();
+    await sync();
+    await switchChannel('beta');
+    posted.resolve(queuedJob);
+    await flush();
+    expect(sessionStorage.getItem(savedJobKey)).toBe(jobId);
+    expect(api.getReleaseSyncJobApi).not.toHaveBeenCalled();
+    expect(button('刷新').disabled).toBe(false);
+    await switchChannel('stable');
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledOnce();
+  });
+
+  it('离开页面后不会收到提示、重载或继续查询', async () => {
+    const pending = deferred<ReturnType<typeof completedJob>>();
+    api.getReleaseSyncJobApi.mockReturnValueOnce(pending.promise);
+    await mount();
+    await sync();
+    await vi.advanceTimersByTimeAsync(2000);
+    app?.unmount();
+    app = undefined;
+    pending.resolve(completedJob('published'));
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(messages.success).not.toHaveBeenCalled();
+    expect(api.getReleaseListApi).toHaveBeenCalledOnce();
+    expect(api.getReleaseSyncJobApi).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

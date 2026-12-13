@@ -9,7 +9,7 @@ import type {
   FormShape,
 } from '../types';
 
-import { computed } from 'vue';
+import { computed, toRaw } from 'vue';
 
 import { Form } from '@vben-core/shadcn-ui';
 import {
@@ -60,7 +60,7 @@ const shapes = computed(() => {
   const resultShapes: FormShape[] = [];
   props.schema?.forEach((schema) => {
     const { fieldName } = schema;
-    const rules = schema.rules as ZodTypeAny;
+    const rules = toRaw(schema.rules) as ZodTypeAny;
 
     let typeName = '';
     if (rules && !isString(rules)) {

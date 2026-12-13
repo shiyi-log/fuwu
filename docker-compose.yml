@@ -11,6 +11,7 @@ services:
       FUWU_PORT: 8000
       FUWU_DATABASE: /data/fuwu.sqlite3
       FUWU_STAGING_DIR: /data/staging
+      FUWU_RELEASE_SYNC_DIR: /data/release-sync
       AWS_CREDENTIALS_FILE: /run/secrets/aws_credentials
       FUWU_STORAGE: ${FUWU_STORAGE:-memory}
       FUWU_S3_BUCKET: ${FUWU_S3_BUCKET:-your-bucket}

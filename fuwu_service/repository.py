@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -29,6 +30,24 @@ class SQLiteRepository:
     def _commit(self) -> None:
         if not self._atomic_depth:
             self.conn.commit()
+
+    def probe_database(self, *, timeout: float = 0.1) -> dict[str, Any]:
+        started = time.monotonic()
+        status = "unavailable"
+        try:
+            if self.path == ":memory:":
+                self.conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+            else:
+                uri = Path(self.path).resolve().as_uri() + "?mode=ro"
+                connection = sqlite3.connect(uri, uri=True, timeout=timeout)
+                try:
+                    connection.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                finally:
+                    connection.close()
+            status = "healthy"
+        except sqlite3.Error:
+            pass
+        return {"status": status, "latencyMs": max(0, round((time.monotonic() - started) * 1000))}
 
     @contextmanager
     def atomic(self):
@@ -160,6 +179,13 @@ class SQLiteRepository:
     def get_latest(self, project_id: str, channel: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM latest WHERE project_id=? AND channel=?", (project_id, channel)).fetchone()
         return dict(row) if row else None
+
+    def list_published_versions(self, project_id: str, channel: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT version FROM releases WHERE project_id=? AND channel=? AND status='published'",
+            (project_id, channel),
+        )
+        return [row["version"] for row in rows]
 
     def list_releases(self, project_id: str | None = None, channel: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT * FROM releases"

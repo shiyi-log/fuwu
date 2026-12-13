@@ -15,6 +15,7 @@ from fuwu_service.core import (
     AwsCredentials, MemoryObjectStore, ReleaseError, ReleaseService,
     S3ObjectStore, SQLiteRepository, json_bytes, load_aws_credentials, safe_digest,
 )
+from fuwu_service.release_polling import poll_github_releases
 
 
 class FaultStore(MemoryObjectStore):
@@ -191,6 +192,23 @@ class PublishConsistencyTests(unittest.TestCase):
         changed_stage.assert_not_called()
         self.assertEqual(self.repository.get_latest("fuwu", "stable")["version"], "1.0.14")
 
+    def test_sync_rechecks_existing_objects_after_restart_or_pointer_loss(self):
+        self.publish("1.0.14")
+        _, manifest = self.job("1.0.14")
+        discovery = {**manifest, "assetNames": ["asset.tgz"], "_manifest": manifest}
+        del self.store.objects[self.pointer_key]
+        for store in (self.store, MemoryObjectStore()):
+            with self.subTest(store=type(store).__name__):
+                service = ReleaseService(self.repository, store, staging_dir=self.root)
+                with patch.object(service, "_discover_latest_github_release", return_value=discovery), \
+                     patch.object(service, "_stage_remote_release") as stage, \
+                     self.assertRaises(ReleaseError) as error:
+                    service.sync_latest_github_release(
+                        "fuwu", "example-org/fuwu", "stable", actor="acceptance", request_id="repeat",
+                    )
+                self.assertEqual((error.exception.code, error.exception.status), ("storage_verification_failed", 502))
+                stage.assert_not_called()
+
     def test_sync_latest_never_downgrades_a_newer_channel_pointer(self):
         self.repository.create_project({"id": "fuwu", "name": "Fuwu", "repository": "example-org/fuwu"})
         self.publish("1.0.15")
@@ -215,6 +233,55 @@ class PublishConsistencyTests(unittest.TestCase):
         self.assertEqual(result["current"]["version"], "1.0.15")
         remote_stage.assert_not_called()
         self.assertEqual(self.repository.get_latest("fuwu", "stable")["version"], "1.0.15")
+
+    def test_scheduled_round_retries_failed_version_and_continues_other_projects(self):
+        self.publish("1.0.8")
+        for project in ("other", "disabled"):
+            self.repository.ensure_project(project, repository=f"example-org/{project}")
+        self.repository.update_project("disabled", {"active": False})
+
+        def discover(repository, minimum_version, *, github_token):
+            project = repository.split("/")[1]
+            versions = ("1.0.9", "1.0.10", "1.0.11") if project == "fuwu" else ("2.0.0",)
+            for version in versions:
+                if tuple(map(int, version.split("."))) > minimum_version:
+                    _, manifest = self.job(version, project=project)
+                    yield {**manifest, "assetNames": ["asset.tgz"], "_manifest": manifest}
+
+        failed_once = False
+
+        def stage(request, **_kwargs):
+            nonlocal failed_once
+            project = request["repository"].split("/")[1]
+            version = request["manifest"]["version"]
+            if version == "1.0.10" and not failed_once:
+                failed_once = True
+                raise ReleaseError("remote_asset_unavailable", "test download failure", 502)
+            shutil.copytree(self.root / f"{project}-{version}", self.root / request["staging_ref"])
+            return 201, {"status": "staged"}
+
+        with patch("fuwu_service.release_polling.get_github_authorization_store") as authorization, \
+             patch("fuwu_service.release_service.discover_releases_after", side_effect=discover) as remote_discover, \
+             patch.object(self.service, "_stage_remote_release", side_effect=stage):
+            authorization.return_value.get_token.return_value = None
+            with self.assertLogs("fuwu_service.release_polling", level="WARNING") as logs:
+                poll_github_releases(self.service)
+            self.assertIn("project=fuwu code=remote_asset_unavailable", logs.output[0])
+            self.assertEqual(self.repository.get_latest("fuwu", "stable")["version"], "1.0.9")
+            self.assertEqual(self.repository.get_latest("other", "stable")["version"], "2.0.0")
+            self.assertIsNone(self.repository.get_release("fuwu", "1.0.11", "stable"))
+            poll_github_releases(self.service)
+            poll_github_releases(self.service)
+
+        self.assertEqual(self.repository.get_latest("fuwu", "stable")["version"], "1.0.11")
+        events = self.repository.list_audit("fuwu", channel="stable")
+        self.assertEqual(
+            [event["version"] for event in reversed(events) if event["event_type"] == "publish"],
+            ["1.0.8", "1.0.9", "1.0.10", "1.0.11"],
+        )
+        self.assertIsNone(self.repository.get_latest("disabled", "stable"))
+        self.assertEqual(remote_discover.call_count, 6)
+        self.assertEqual(list(self.root.glob("sync-*")), [])
 
     def test_channel_promotion_rejects_other_manifest_changes_without_overwrite(self):
         job, manifest = self.job()

@@ -5,7 +5,7 @@ import type {
   MaybeComponentProps,
 } from '../types';
 
-import { computed, isRef, ref, watch } from 'vue';
+import { computed, isRef, ref, shallowRef, watch } from 'vue';
 
 import { get, isBoolean, isFunction } from '@vben-core/shared/utils';
 
@@ -68,7 +68,7 @@ export default function useDependencies(
   const isShow = ref(true);
   const isRequired = ref(false);
   const dynamicComponentProps = ref<MaybeComponentProps>({});
-  const dynamicRules = ref<FormSchemaRuleType>();
+  const dynamicRules = shallowRef<FormSchemaRuleType>();
 
   const triggerFieldValues = computed(() => {
     // 该字段可能会被多个字段触发

@@ -7,13 +7,14 @@ import importlib.metadata
 import json
 import os
 import sqlite3
+import time
 import threading
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .errors import ReleaseError
-from .validation import now_iso
+from .validation import now_iso, validate_channel
 
 
 class AdministrationStore:
@@ -73,6 +74,36 @@ class AdministrationStore:
             "singleInstance": True,
         }
         return result
+
+    def default_channel(self) -> str:
+        """每轮同步读取当前设置，配置无效时停止该轮，避免意外发布到稳定频道。"""
+        with self._lock:
+            row = self.conn.execute("SELECT value_json FROM service_settings WHERE key='defaultChannel'").fetchone()
+        return validate_channel(json.loads(row[0]) if row else self.DEFAULTS["defaultChannel"])
+
+    def probe_database(self, *, timeout: float = 0.1) -> dict[str, Any]:
+        started = time.monotonic()
+        acquired = self._lock.acquire(timeout=timeout)
+        status = "unavailable"
+        try:
+            if acquired:
+                database_path = str(self.conn.execute("PRAGMA database_list").fetchone()[2])
+                if database_path:
+                    uri = Path(database_path).resolve().as_uri() + "?mode=ro"
+                    connection = sqlite3.connect(uri, uri=True, timeout=timeout)
+                    try:
+                        connection.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                    finally:
+                        connection.close()
+                else:
+                    self.conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                status = "healthy"
+        except sqlite3.Error:
+            pass
+        finally:
+            if acquired:
+                self._lock.release()
+        return {"status": status, "latencyMs": max(0, round((time.monotonic() - started) * 1000))}
 
     def update_settings(self, body: Mapping[str, Any], service: Any) -> dict[str, Any]:
         if not body or set(body) - set(self.DEFAULTS):
@@ -144,7 +175,7 @@ class AdministrationStore:
                method: str, route: str, duration_ms: int) -> None:
         """Only the dispatcher supplies these fields; bodies and headers never enter logs."""
         level = "error" if status_code >= 500 else "warning" if status_code >= 400 else "info"
-        with self._lock:
+        with self._lock, self.conn:
             self.conn.execute(
                 "INSERT INTO operation_logs(created_at,level,category,action,actor,request_id,project_id,channel,status_code,method,route,duration_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now_iso(), level, category, action, actor, request_id, project_id, channel,
@@ -154,7 +185,6 @@ class AdministrationStore:
             days = json.loads(setting[0]) if setting else self.DEFAULTS["logRetentionDays"]
             cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).isoformat(timespec="seconds")
             self.conn.execute("DELETE FROM operation_logs WHERE created_at < ?", (cutoff,))
-            self.conn.commit()
 
     def logs(self, *, project_id: str | None = None, channel: str | None = None,
              category: str | None = None, level: str | None = None, limit: int = 50,

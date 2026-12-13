@@ -168,7 +168,14 @@ export function getSystemSettingsApi() {
   return requestClient.get<SystemSettings>('/settings', { responseReturn: 'body' });
 }
 
-export function updateSystemSettingsApi(data: Omit<SystemSettings, 'readOnly' | 'storage'>) {
+export type SystemSettingsUpdate = Pick<
+  SystemSettings,
+  'appName' | 'defaultChannel' | 'logRetentionDays' | 'timezone'
+>;
+
+export function updateSystemSettingsApi(settings: SystemSettingsUpdate) {
+  const { appName, defaultChannel, logRetentionDays, timezone } = settings;
+  const data = { appName, defaultChannel, logRetentionDays, timezone };
   return requestClient.request('/settings', { data, method: 'PATCH', responseReturn: 'body' });
 }
 

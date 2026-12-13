@@ -50,7 +50,7 @@ SYSTEM_UPDATE_ASSET_NAME_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$"
 )
 SYSTEM_UPDATE_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
-SYSTEM_UPDATE_REVISION_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+SYSTEM_UPDATE_REVISION_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 SYSTEM_UPDATE_JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 SYSTEM_UPDATE_MAX_ARCHIVE_BYTES = 1 << 30
 SYSTEM_UPDATE_MAX_EXTRACTED_BYTES = 2 << 30
@@ -334,9 +334,8 @@ def _download(url: str, destination: Path, *, max_bytes: int) -> None:
         raise ReleaseError("system_update_asset_unavailable", "update asset is unavailable", 502) from None
 
 
-def _release_metadata(tag: str) -> Mapping[str, Any]:
-    tag = validate_system_update_tag(tag)
-    url = f"https://api.github.com/repos/{SYSTEM_UPDATE_REPOSITORY}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+def _github_metadata(path: str) -> Mapping[str, Any]:
+    url = f"https://api.github.com/repos/{SYSTEM_UPDATE_REPOSITORY}/{path}"
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "fuwu-system-updater", "X-GitHub-Api-Version": "2022-11-28"})
     opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
@@ -346,11 +345,45 @@ def _release_metadata(tag: str) -> Mapping[str, Any]:
             payload = json.loads(_read_response(response).decode("utf-8"))
     except ReleaseError:
         raise
-    except (OSError, urllib.error.URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, urllib.error.URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise ReleaseError("system_update_unavailable", "release metadata is unavailable", 502) from None
-    if not isinstance(payload, Mapping) or payload.get("tag_name") != tag or payload.get("draft") is not False or payload.get("prerelease") is not False:
+    if not isinstance(payload, Mapping):
+        raise _invalid_metadata()
+    return payload
+
+
+def _release_metadata(tag: str) -> Mapping[str, Any]:
+    tag = validate_system_update_tag(tag)
+    payload = _github_metadata(f"releases/tags/{tag}")
+    if payload.get("tag_name") != tag or payload.get("draft") is not False or payload.get("prerelease") is not False:
         raise ReleaseError("system_update_invalid_release", "release metadata is invalid", 502)
     return payload
+
+
+def _release_revision(tag: str) -> str:
+    """从精确的标签引用解析提交，兼容轻量标签和嵌套附注标签。"""
+    tag = validate_system_update_tag(tag)
+    reference = _github_metadata(f"git/ref/tags/{tag}")
+    if reference.get("ref") != f"refs/tags/{tag}":
+        raise _invalid_metadata()
+    target = reference.get("object")
+    seen: set[str] = set()
+    while isinstance(target, Mapping):
+        sha = target.get("sha")
+        if not isinstance(sha, str) or not SYSTEM_UPDATE_REVISION_RE.fullmatch(sha):
+            break
+        sha = sha.lower()
+        if target.get("type") == "commit":
+            return sha
+        # 附注标签的对象摘要与提交摘要不同，限定解析层数并拒绝循环。
+        if target.get("type") != "tag" or sha in seen or len(seen) >= 8:
+            break
+        seen.add(sha)
+        annotation = _github_metadata(f"git/tags/{sha}")
+        if annotation.get("sha") != sha:
+            break
+        target = annotation.get("object")
+    raise _invalid_metadata()
 
 
 def _safe_archive_member(name: str) -> Path:
@@ -395,7 +428,11 @@ def _extract_archive(archive_path: Path, destination: Path, *, expected: Mapping
             metadata = json.loads((destination / "fuwu-update.json").read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             raise ReleaseError("system_update_manifest_invalid", "update manifest is invalid", 422) from None
-        if not isinstance(metadata, Mapping) or metadata.get("formatVersion") != 1 or metadata.get("project") != "fuwu" or metadata.get("version") != expected.get("version") or metadata.get("tag") != expected.get("tag") or not isinstance(metadata.get("revision"), str) or not SYSTEM_UPDATE_REVISION_RE.fullmatch(metadata["revision"]):
+        if (not isinstance(metadata, Mapping) or metadata.get("formatVersion") != 1
+                or metadata.get("project") != "fuwu" or metadata.get("version") != expected.get("version")
+                or metadata.get("tag") != expected.get("tag") or not isinstance(metadata.get("revision"), str)
+                or not SYSTEM_UPDATE_REVISION_RE.fullmatch(metadata["revision"])
+                or metadata["revision"].lower() != expected.get("revision")):
             raise ReleaseError("system_update_manifest_invalid", "update manifest is invalid", 422)
     except tarfile.TarError:
         raise ReleaseError("system_update_archive_invalid", "update archive is invalid", 422) from None
@@ -470,6 +507,8 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
     old_target: str | None = None
     release_path = root / "releases" / tag
     staging_path = root / "releases" / f".staging-{job_id}"
+    created_directory: Path | None = None
+    created_info: os.stat_result | None = None
     switched_current = False
     try:
         if os.geteuid() != 0:
@@ -485,6 +524,7 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
         if latest.get("tag") != tag:
             raise ReleaseError("system_update_not_latest", "requested release is not the current stable release", 409)
         metadata = _release_metadata(tag)
+        revision = _release_revision(tag)
         version = tag[1:]
         archive_name = f"fuwu-update-{version}.tar.gz"
         sums_name = "SHA256SUMS"
@@ -526,7 +566,9 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
                 raise ReleaseError("system_update_checksum_failed", "update checksum verification failed", 422)
             _set_job(job_id, progress=30, message="validating release archive")
             staging_path.mkdir(parents=True, exist_ok=False)
-            expected = {"version": version, "tag": tag}
+            created_info = staging_path.lstat()
+            created_directory = staging_path
+            expected = {"version": version, "tag": tag, "revision": revision}
             _extract_archive(archive_path, staging_path, expected=expected)
             if release_path.exists() or release_path.is_symlink():
                 raise ReleaseError("system_update_release_exists", "release directory already exists", 409)
@@ -536,10 +578,21 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
             python_base = getattr(sys, "_base_executable", None)
             if not uv or not python_base or not Path(python_base).is_absolute() or not Path(python_base).exists():
                 raise ReleaseError("system_update_runtime_unavailable", "update runtime is unavailable", 503)
-            staging_path.rename(release_path)
-            # Run uv against the final path.  Running it in ``.staging-*``
-            # would leave editable package metadata pointing at a directory
-            # that is renamed immediately afterwards.
+            # 原子占用目标名，防止备份期间新增的空版本目录被 rename 替换。
+            try:
+                release_path.mkdir()
+            except FileExistsError:
+                raise ReleaseError("system_update_release_exists", "release directory already exists", 409) from None
+            reservation = release_path.lstat()
+            try:
+                staging_path.rename(release_path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    if os.path.samestat(reservation, release_path.lstat()):
+                        release_path.rmdir()
+                raise
+            created_directory = release_path
+            # 在最终目录安装，避免可编辑包记录已被重命名的暂存路径。
             subprocess.run([uv, "sync", "--frozen", "--no-dev", "--project", str(release_path), "--python", python_base], check=True, cwd=release_path, timeout=600)
         current = root / "current"
         if not current.is_symlink():
@@ -552,11 +605,6 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
         _restart_and_health(version)
         _set_job(job_id, status="succeeded", progress=100, message="update completed", errorCode=None)
     except Exception as error:
-        with contextlib.suppress(FileNotFoundError):
-            if staging_path.exists():
-                shutil.rmtree(staging_path)
-            if not switched_current and release_path.exists():
-                shutil.rmtree(release_path)
         rollback_ok = True
         if switched_current and old_target is not None:
             current = root / "current"
@@ -571,8 +619,11 @@ def run_system_update_worker(job_id: str, tag: str) -> None:
             except (OSError, subprocess.SubprocessError, ReleaseError):
                 with contextlib.suppress(FileNotFoundError):
                     temporary_link.unlink()
-            if rollback_ok and release_path.exists():
-                shutil.rmtree(release_path, ignore_errors=True)
+        # 只清理本任务创建并仍拥有的目录。回滚未确认时保留新版本供恢复。
+        if rollback_ok and created_directory is not None and created_info is not None:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(created_info, created_directory.lstat()):
+                    shutil.rmtree(created_directory)
         code = error.code if isinstance(error, ReleaseError) else "system_update_failed"
         message = error.message if isinstance(error, ReleaseError) else "update failed"
         if switched_current and not rollback_ok:
