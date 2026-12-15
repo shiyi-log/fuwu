@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { GithubAuthorization } from '#/api/platform';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
 import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, message, Select, Space, Spin, Tag } from 'ant-design-vue';
 import { authorizeGithubApi, checkGithubAuthorizationApi, getGithubAuthorizationApi, getSystemSettingsApi, revokeGithubAuthorizationApi, updateObjectStorageSettingsApi, updateSystemSettingsApi } from '#/api';
 
 const { hasAccessByCodes } = useAccess();
+const router = useRouter();
 const canManage = computed(() => hasAccessByCodes(['settings.manage']));
 const loading = ref(false); const saving = ref(false); const error = ref('');
 const settingsReady = ref(false);
@@ -112,6 +114,15 @@ onBeforeUnmount(clearCredentials);
 </script>
 <template>
   <Page title="系统设置" description="管理服务通用配置与只读运行信息">
+    <Card v-if="hasAccessByCodes(['aws.accounts.manage'])" class="mb-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="font-medium">AWS 账号</div>
+          <div class="mt-1 text-sm text-gray-500">验证 AWS 身份并按区域查看 Lightsail 实例。账号凭据与下方的 S3 存储配置相互独立。</div>
+        </div>
+        <Button @click="router.push({ name: 'AwsAccounts' })">管理 AWS 账号</Button>
+      </div>
+    </Card>
     <Alert v-if="error" :message="error" type="error" show-icon class="mb-4" />
     <Spin :spinning="loading"><div class="grid grid-cols-1 gap-4 xl:grid-cols-2"><Card title="通用配置"><Form layout="vertical"><Form.Item label="服务名称" required><Input v-model:value="model.appName" :disabled="!canManage" :maxlength="120" /></Form.Item><Form.Item label="时区" required><Input v-model:value="model.timezone" :disabled="!canManage" placeholder="Asia/Shanghai" /></Form.Item><Form.Item label="默认发行频道"><Select v-model:value="model.defaultChannel" :disabled="!canManage" :options="[{ value: 'stable', label: 'stable' }, { value: 'beta', label: 'beta' }]" /></Form.Item><Form.Item label="运营日志保留天数"><InputNumber v-model:value="model.logRetentionDays" :disabled="!canManage" :min="7" :max="3650" :precision="0" /></Form.Item><Alert message="保留期只应用于运营日志，不会删除不可变的发行审计。" show-icon type="info" class="mb-4" /><Button v-if="canManage" type="primary" :loading="saving" @click="save">保存设置</Button></Form></Card><Card title="只读运行信息"><Descriptions :column="1" bordered><Descriptions.Item label="服务版本">{{ model.version }}</Descriptions.Item><Descriptions.Item v-for="(value, key) in metadata" :key="key" :label="labels[key] || key">{{ typeof value === 'boolean' ? value ? '是' : '否' : value ?? '—' }}</Descriptions.Item></Descriptions></Card>
       <Card v-if="canManage" title="GitHub 账号授权" class="xl:col-span-2">

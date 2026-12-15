@@ -1,5 +1,5 @@
 import type { RouteRecordRaw } from 'vue-router';
-import { ArrowUpToLine, Grid, RotateCw, Settings, UserRoundPen } from '@vben/icons';
+import { ArrowUpToLine, Grid, LockKeyhole, RotateCw, Settings, UserRoundPen } from '@vben/icons';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -11,6 +11,11 @@ const routes: RouteRecordRaw[] = [
     name: 'Deployments', path: '/deployments',
     component: () => import('#/views/deployments/index.vue'),
     meta: { title: '服务器部署', icon: ArrowUpToLine, order: 990, fullPathKey: false },
+  },
+  {
+    name: 'AwsAccounts', path: '/aws-accounts',
+    component: () => import('#/views/aws-accounts/index.vue'),
+    meta: { title: 'AWS 账号', icon: LockKeyhole, order: 995, keepAlive: false },
   },
   {
     name: 'Users', path: '/users',

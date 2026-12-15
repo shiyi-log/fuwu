@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   getReleaseListApi: vi.fn(),
 }));
 const route = reactive({ query: {} as Record<string, string> });
+const push = vi.fn();
 const permissions = shallowRef<string[]>([]);
 const user = reactive({ userInfo: { userId: 'operator' } });
 vi.mock('#/api', () => api);
@@ -22,6 +23,7 @@ vi.mock('@vben/stores', () => ({ useUserStore: () => user }));
 vi.mock('vue-router', () => ({
   useRoute: () => route,
   useRouter: () => ({
+    push,
     replace: ({ query }: typeof route) => { route.query = query; },
   }),
 }));
@@ -130,6 +132,7 @@ async function confirm() {
 }
 
 beforeEach(() => {
+  push.mockReset();
   vi.useFakeTimers();
   sessionStorage.clear();
   for (const mock of Object.values(api)) mock.mockReset();
@@ -152,6 +155,16 @@ afterEach(() => {
 });
 
 describe('服务器部署', () => {
+  it('仅持有 AWS 管理权限时提供账号入口，跳转不会提交部署', async () => {
+    await mount();
+    expect(host.textContent).not.toContain('管理 AWS 账号');
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    await flush();
+    button('管理 AWS 账号').click();
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'AwsAccounts' });
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+  });
+
   it.each(['read', 'deploy'])('只有 %s 权限时不展示入口也不访问接口', async (code) => {
     permissions.value = [`release.storage.${code}`];
     await mount();

@@ -6,7 +6,7 @@
 
 - 除健康检查、登录和邮件验证码找回密码接口外，管理接口需要 `Authorization: Bearer <会话>`。
 - JSON 请求体必须为对象，最大 65,536 字节。响应设置 `Cache-Control: no-store`。
-- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`；未提供时由服务生成。对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口始终由服务生成 request ID，避免凭据或调用方提供的重复标识进入敏感操作的审计和幂等范围。
+- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`；未提供时由服务生成。AWS 账号管理、对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口始终由服务生成 request ID，避免凭据或调用方提供的重复标识进入敏感操作的审计和幂等范围。
 - request ID 长度为 1 至 128 个 ASCII 字母、数字、点、下划线或连字符，且首字符为字母或数字；不符合格式时服务会生成新值。
 - 集合接口一般返回 `{"items":[...]}`。登录接口返回 `{"code":0,"data":...}`；其他成功接口返回 JSON 对象。
 - 错误响应使用固定错误码和消息，不回显密码、令牌、存储密钥、未知字段值或本机路径。
@@ -23,6 +23,7 @@
 | --- | --- |
 | `release.storage.read` | 查询发行、存储状态和发行审计 |
 | `release.storage.publish` | 发布受保护的 staging/job 作业 |
+| `aws.accounts.manage` | AWS 全局账号管理、身份验证及按区域查看 Lightsail 实例 |
 | `release.storage.deploy` | 手动部署及查询部署目标和任务，需同时拥有 `release.storage.read` |
 | `release.storage.rollback` | 回滚渠道指针；同时要求超级管理员和二次确认 |
 | `projects.manage` | 登记和更新项目元数据 |
@@ -260,3 +261,18 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 | 503 | `pointer_reconciliation_required`、`credential_storage_unavailable` | 指针需人工核对或凭据安全存储不可用 |
 
 其他领域错误仍使用固定错误码和安全消息，不包含存储凭据、私有路径或未知输入值。
+
+## AWS 账号
+
+所有接口均要求全局权限 `aws.accounts.manage` 和安全传输。生产使用 HTTPS，开发允许无代理头的直接本机请求。请求 ID 由服务端生成。只在新增或轮换时提交凭据。参见[账号与区域指南](AWS_ACCOUNTS.md)。
+
+| 方法 | 路径 | 参数与结果 |
+| --- | --- | --- |
+| GET | `/api/aws-accounts` | 返回 `items` 和 `regions` |
+| POST | `/api/aws-accounts` | 提交 `name`、`region`、`accessKeyId`、`secretAccessKey` 和可选的 `sessionToken`。STS 核验成功后返回 201 |
+| PATCH | `/api/aws-accounts/{id}` | 提交名称和区域，省略所有凭据字段时保留原凭据，成组提交时替换。验证成功返回 200 |
+| POST | `/api/aws-accounts/{id}/verify` | 空对象，重新验证并返回账号 |
+| DELETE | `/api/aws-accounts/{id}` | 移除本地配置，返回 `{"deleted":true}` |
+| GET | `/api/aws-accounts/{id}/instances?region=ap-northeast-1` | 只读查询指定账号和区域，返回 `items` |
+
+公开账号字段为 `id`、`name`、`region`、`accountId`、`arn`、`verifiedAt`、`updatedAt`、`temporary`。路径使用 Fuwu 生成的 32 位十六进制 ID。账号不存在返回 404，名称冲突、并发变更或轮换到其他账号返回 409，区域及凭据校验失败返回 422，存储异常返回 503。
