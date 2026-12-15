@@ -7,9 +7,10 @@ import secrets
 import time
 from typing import Any, Mapping
 
-from . import auth, aws_accounts
+from . import auth, aws_accounts, managed_servers
 from .administration import administration_store
-from .deployments import deployment_targets, list_deployments, queue_deployment
+from .deployments import (deployment_inventory, import_lightsail_target, lightsail_profiles,
+                          list_deployments, queue_deployment, remove_lightsail_target)
 from .errors import ReleaseError
 from .rbac import RBAC
 from .release_service import ReleaseService
@@ -305,6 +306,22 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = service.rollback(body, actor=actor, request_id=request_id)
             else:
                 code, response = service.publish(body, actor=actor, request_id=request_id)
+        elif match := re.fullmatch(r"/api/aws-accounts/([0-9a-f]{32})/lightsail/(options|servers)", path):
+            account, operation = match.groups()
+            route = "/api/aws-accounts/{id}/lightsail/" + operation
+            category, action = "settings", "lightsail_" + operation
+            for permission in ("aws.accounts.manage", "release.storage.read", "release.storage.deploy"):
+                rbac.require(authorization, permission)
+            if not request_secure:
+                raise ReleaseError("secure_transport_required", "请通过 HTTPS 管理服务器。", 400)
+            if operation == "options" and method == "GET" and set(query) == {"region"} and not body:
+                code, response = 200, managed_servers.options(account, query["region"])
+            elif operation == "servers" and method == "POST" and not query:
+                project_id = _allowed_project(rbac, authorization, body.get("project"))
+                channel = validate_channel(body.get("channel"))
+                code, response = 202, managed_servers.create_server(service, account, body, actor=actor, request_id=request_id)
+            else:
+                raise ReleaseError("lightsail_create_invalid", "请检查服务器请求参数。", 422)
         elif match := re.fullmatch(r"/api/aws-accounts(?:/([0-9a-f]{32})(?:/(verify|instances))?)?", path):
             account, operation = match.groups()
             route = "/api/aws-accounts" + ("/{id}" if account else "") + (f"/{operation}" if operation else "")
@@ -323,13 +340,39 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             elif operation == "verify" and method == "POST":
                 code, response = 200, aws_accounts.verify_account(account)
             elif operation == "instances" and method == "GET":
-                code, response = 200, aws_accounts.instances(account, query.get("region", ""))
+                can_deploy = {"release.storage.read", "release.storage.deploy"} <= permissions
+                code, response = 200, aws_accounts.instances(
+                    account, query.get("region", ""), service=service if can_deploy else None,
+                    scope=rbac.project_scope(authorization),
+                )
             elif account and not operation and method == "PATCH":
                 code, response = 200, aws_accounts.save_account(body, account)
             elif account and not operation and method == "DELETE":
                 code, response = 200, aws_accounts.remove_account(account)
             else:
                 raise ReleaseError("method_not_allowed", "method is not allowed", 405)
+        elif match := re.fullmatch(r"/api/deployments/(profiles|targets/lightsail|targets/(ls-[0-9a-f]{16}))", path):
+            endpoint, target_id = match.groups()
+            route = "/api/deployments/" + ("targets/{targetId}" if target_id else endpoint)
+            category, action = "release", "lightsail_targets"
+            for permission in ("aws.accounts.manage", "release.storage.read", "release.storage.deploy"):
+                rbac.require(authorization, permission)
+            if not request_secure:
+                raise ReleaseError("secure_transport_required", "请通过 HTTPS 管理部署目标。", 400)
+            if endpoint == "profiles" and method == "GET" and not body and set(query) == {"project", "channel"}:
+                project_id = _allowed_project(rbac, authorization, query["project"])
+                channel = validate_channel(query["channel"])
+                code, response = 200, {"items": lightsail_profiles(service, project_id, channel)}
+            elif endpoint == "targets/lightsail" and method == "POST" and not query:
+                project_id = _allowed_project(rbac, authorization, body.get("project"))
+                channel = validate_channel(body.get("channel"))
+                response = import_lightsail_target(service, body, actor=actor, request_id=request_id)
+                code = 201 if response["created"] else 200
+            elif target_id and method == "DELETE" and not body and set(query) == {"project"}:
+                project_id = _allowed_project(rbac, authorization, query["project"])
+                code, response = 200, remove_lightsail_target(service, project_id, target_id, actor=actor, request_id=request_id)
+            else:
+                raise ReleaseError("invalid_lightsail_instance", "请检查部署目标请求参数。", 422)
         elif match := re.fullmatch(r"/api/deployments(?:/(targets|[0-9a-f]{32}))?", path):
             endpoint = match[1]
             category, action, route = "release", "deployments", "/api/deployments"
@@ -349,7 +392,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             elif method == "GET":
                 project_id = _allowed_project(rbac, authorization, query.get("project"))
                 if endpoint == "targets":
-                    code, response = 200, {"items": deployment_targets(service, project_id)}
+                    code, response = 200, deployment_inventory(service, project_id)
                 elif endpoint:
                     code, response = 200, {"job": list_deployments(service, project_id, endpoint)[0]}
                 else:

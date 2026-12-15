@@ -1,4 +1,4 @@
-"""管理用于查询 Lightsail 的独立 AWS 账号，不访问发行存储的凭据。"""
+"""管理用于 Lightsail 的独立 AWS 账号，不访问发行存储的凭据。"""
 
 from __future__ import annotations
 
@@ -104,13 +104,18 @@ def _write(directory: int, records: dict) -> None:
             pass
 
 
-@contextmanager
-def _records(*, write: bool = False):
-    # 打开目录后所有文件操作都相对此描述符，替换文件时也保持同一把目录锁。
+def accounts_directory() -> Path:
     configured = os.environ.get("FUWU_AWS_ACCOUNTS_DIR")
     path = Path(configured) if configured else runtime_root() / "data" / "aws-accounts"
     if not path.is_absolute():
         raise _unavailable()
+    return path
+
+
+@contextmanager
+def _records(*, write: bool = False):
+    # 打开目录后所有文件操作都相对此描述符，替换文件时也保持同一把目录锁。
+    path = accounts_directory()
     try:
         if write:
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -193,9 +198,35 @@ def remove_account(key: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
-def instances(key: str, region: str) -> dict[str, Any]:
+def instances(key: str, region: str, *, service=None, scope: list[str] | None = None) -> dict[str, Any]:
+    from .managed_servers import enrich
+
     row = _account(key)
     items = aws_client.list_instances(row["credentials"], _region(region))
+    if service is not None:
+        # 即使操作者拥有全部项目权限，也不得为停用或未登记的项目绑定凭据、发起登录。
+        active = [project["id"] for project in service.repository.list_projects(scope) if project["active"]]
+        imported = [target for project in active for target in service.repository.lightsail_targets(project)]
+        enrich(row, region, items, scope=active, imported=imported)
     if _account(key) != row:
         raise ReleaseError("aws_account_conflict", "账号已变更，请刷新后重试。", 409)
-    return {"items": items}
+    return {"items": [{k: value for k, value in item.items() if k != "managedToken"} for item in items]}
+
+
+def deployment_instance(key: str, region: str, instance_ref: str, *, project: str | None = None) -> dict[str, Any]:
+    """导入及发送前都重新向 AWS 核对目标，不信任浏览器提供的地址或历史快照。"""
+    if (not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key)
+            or not isinstance(instance_ref, str) or not re.fullmatch(r"[0-9a-f]{64}", instance_ref)):
+        raise ReleaseError("invalid_lightsail_instance", "请选择有效的 Lightsail 实例。", 422)
+    from .managed_servers import enrich
+
+    account = _account(key)
+    rows = aws_client.list_instances(account["credentials"], _region(region))
+    matches = [row for row in rows if row.get("instanceRef") == instance_ref]
+    if len(matches) != 1:
+        raise ReleaseError("lightsail_instance_changed", "实例状态、身份或地址已变化，请刷新实例列表并重新导入。", 409)
+    # 云端实例标识可见不代表有权登录，首次绑定主机公钥之前就要限制项目。
+    enrich(account, region, matches, scope=[project] if project else [])
+    if _account(key) != account:
+        raise ReleaseError("aws_account_conflict", "账号已变更，请刷新后重试。", 409)
+    return matches[0]

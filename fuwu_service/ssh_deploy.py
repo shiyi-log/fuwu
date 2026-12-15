@@ -11,7 +11,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Mapping
 
 from .errors import ReleaseError
 from .projects import validate_project_id
@@ -120,30 +120,78 @@ def _config_error() -> ReleaseError:
     return ReleaseError("invalid_deploy_config", "deployment target configuration is invalid", 503)
 
 
-def load_targets() -> list[DeployTarget]:
-    """没有清单时停用部署，清单不完整时拒绝使用其中任何目标。"""
+def _target_path() -> Path:
+    override = os.environ.get("FUWU_DEPLOY_TARGETS_FILE")
+    return Path(override) if override else runtime_root() / "secrets" / "deploy" / "targets.json"
+
+
+def _read_config(path: Path, collection: str) -> list[dict]:
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError
     try:
-        override = os.environ.get("FUWU_DEPLOY_TARGETS_FILE")
-        path = Path(override) if override else runtime_root() / "secrets" / "deploy" / "targets.json"
-        if not path.is_absolute() or path.resolve() != path:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(descriptor, "rb") as stream:
+        _check_file(os.fstat(descriptor))
+        raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
             raise ValueError
-        try:
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return []
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            _check_file(info)
-            if info.st_size > 1024 * 1024:
-                raise ValueError
-            data = json.loads(stream.read().decode("utf-8"))
-        if not isinstance(data, dict) or set(data) != {"targets"} or not isinstance(data["targets"], list):
-            raise ValueError
-        targets = [_parse_target(row, path.parent) for row in data["targets"]]
+        data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict) or set(data) != {collection} or not isinstance(data[collection], list):
+        raise ValueError
+    return data[collection]
+
+
+def load_targets() -> list[DeployTarget]:
+    """没有静态清单时仍可使用独立导入的目标。"""
+    try:
+        path = _target_path()
+        targets = [_parse_target(row, path.parent) for row in _read_config(path, "targets")]
         if len({target.id for target in targets}) != len(targets):
             raise ValueError
         return targets
     except (OSError, ValueError, RecursionError, ReleaseError):
+        raise _config_error() from None
+
+
+def _profiles(project: str, channel: str) -> tuple[Path, dict[str, dict]]:
+    """配置仅提供连接参数，地址由已经核实的 Lightsail 实例决定。"""
+    try:
+        path = _target_path().with_name("profiles.json")
+        profiles: dict[str, dict] = {}
+        for row in _read_config(path, "profiles"):
+            if not isinstance(row, dict) or set(row) != _TARGET_FIELDS - {"host"}:
+                raise ValueError
+            if (row["project"], row["channel"]) != (project, channel):
+                continue
+            key = validate_project_id(row["id"])
+            if key == "managed" or key.startswith("managed-") or key in profiles:
+                raise ValueError
+            profiles[key] = row
+        return path.parent, profiles
+    except (OSError, ValueError, RecursionError, ReleaseError):
+        raise _config_error() from None
+
+
+def deployment_profiles(project: str, channel: str) -> list[dict[str, str]]:
+    directory, profiles = _profiles(project, channel)
+    try:
+        # 借用原目标解析器校验用户名、端口、两份文件的属主和权限，不发起连接。
+        targets = [_parse_target({**row, "host": "unbound.invalid"}, directory) for row in profiles.values()]
+        return [{"id": target.id, "name": target.name} for target in targets]
+    except (OSError, ValueError, RuntimeError, ReleaseError):
+        raise _config_error() from None
+
+
+def bind_profile(row: Mapping[str, str]) -> DeployTarget:
+    directory, profiles = _profiles(row["project"], row["channel"])
+    profile = profiles.get(row["profileId"])
+    if profile is None:
+        raise ReleaseError("deploy_profile_unavailable", "SSH 配置不可用，请核对项目和渠道。", 409)
+    try:
+        return _parse_target({**profile, "id": row["id"], "name": row["name"], "host": row["host"]}, directory)
+    except (OSError, ValueError, RuntimeError, ReleaseError):
         raise _config_error() from None
 
 
@@ -171,6 +219,33 @@ def _read_reply(process: subprocess.Popen[bytes]) -> bytes:
     return bytes(reply)
 
 
+def _ssh_command(target: DeployTarget, timeout: int) -> list[str]:
+    # 使用同目录相对文件名，避免 SSH 将父目录中的空格、百分号等解释为配置语法。
+    return [
+        "/usr/bin/ssh", "-F", "/dev/null", "-T",
+        "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}", "-o", "PreferredAuthentications=publickey",
+        "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no",
+        "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "UpdateHostKeys=no", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile=./{target.known_hosts_file.name}", "-i", f"./{target.identity_file.name}",
+        "-p", str(target.port), "-l", target.user, target.host,
+    ]
+
+
+def login_ready(target: DeployTarget) -> bool:
+    """用部署时的同一把私钥和可信主机公钥验证非交互登录。"""
+    try:
+        _check_target(target)
+        result = subprocess.run(
+            [*_ssh_command(target, 10), "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, cwd=target.identity_file.parent, timeout=15,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "SSH_ASKPASS_REQUIRE": "never"},
+        )
+        return result.returncode == 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
 def send_artifact(
     target: DeployTarget, source: BinaryIO, *, version: str, artifact: str, sha256: str, size: int,
 ) -> None:
@@ -186,15 +261,7 @@ def send_artifact(
     except (OSError, ValueError):
         raise _config_error() from None
 
-    # 使用同目录相对文件名，避免 SSH 将父目录中的空格、百分号等解释为配置语法。
-    command = [
-        "/usr/bin/ssh", "-F", "/dev/null", "-T",
-        "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "PreferredAuthentications=publickey",
-        "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no",
-        "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", "UpdateHostKeys=no", "-o", "GlobalKnownHostsFile=/dev/null",
-        "-o", f"UserKnownHostsFile=./{target.known_hosts_file.name}", "-i", f"./{target.identity_file.name}",
-        "-p", str(target.port), "-l", target.user, target.host,
+    command = _ssh_command(target, 15) + [
         "/usr/local/bin/fuwu-deploy", target.project, target.channel, version, artifact, sha256, str(size),
     ]
     try:

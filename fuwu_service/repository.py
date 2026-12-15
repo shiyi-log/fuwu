@@ -69,6 +69,12 @@ class SQLiteRepository:
             CREATE INDEX IF NOT EXISTS deployments_by_project ON deployment_jobs(project_id);
             CREATE UNIQUE INDEX IF NOT EXISTS deployments_active_target
                 ON deployment_jobs(target_id) WHERE status IN ('queued', 'running');
+            CREATE TABLE IF NOT EXISTS lightsail_targets (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                channel TEXT NOT NULL, account_key TEXT NOT NULL, region TEXT NOT NULL,
+                instance_ref TEXT NOT NULL, profile_id TEXT NOT NULL, host TEXT NOT NULL, name TEXT NOT NULL,
+                UNIQUE(project_id, channel, instance_ref), UNIQUE(project_id, channel, host)
+            );
             """
         )
         project_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(projects)")}
@@ -197,6 +203,26 @@ class SQLiteRepository:
     def deployment_by_request(self, request_id: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT job_json FROM deployment_jobs WHERE request_id=?", (request_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def lightsail_targets(self, project: str, target_id: str | None = None) -> list[dict[str, str]]:
+        rows = self.conn.execute(
+            "SELECT id, project_id AS project, channel, account_key AS accountKey, region, "
+            "instance_ref AS instanceRef, profile_id AS profileId, host, name FROM lightsail_targets "
+            "WHERE project_id=? AND (? IS NULL OR id=?) ORDER BY rowid",
+            (project, target_id, target_id),
+        )
+        return [dict(row) for row in rows]
+
+    def add_lightsail_target(self, target: Mapping[str, str]) -> None:
+        self.conn.execute(
+            "INSERT INTO lightsail_targets(id,project_id,channel,account_key,region,instance_ref,profile_id,host,name) "
+            "VALUES(:id,:project,:channel,:accountKey,:region,:instanceRef,:profileId,:host,:name)", target,
+        )
+        self._commit()
+
+    def remove_lightsail_target(self, project: str, target_id: str) -> None:
+        self.conn.execute("DELETE FROM lightsail_targets WHERE project_id=? AND id=?", (project, target_id))
+        self._commit()
 
     def active_deployment(self, target_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(

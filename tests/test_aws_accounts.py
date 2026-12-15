@@ -108,6 +108,51 @@ class AwsAccountTests(unittest.TestCase):
         self.verify.assert_not_called()
         self.assertFalse(self.file.exists())
 
+    def test_deployment_rechecks_selected_account_region_and_instance(self):
+        first = self.create()["id"]
+        self.verify.return_value = {"accountId": "123456789013", "arn": "arn:aws:iam::123456789013:user/test"}
+        credentials = {"accessKeyId": "B" * 20, "secretAccessKey": "z" * 40}
+        second = self.create(name="其他", **credentials, sessionToken="")["id"]
+        region = "us-east-1"
+        arn = f"arn:aws:lightsail:{region}:123456789012:Instance/abc-123"
+        source = {"arn": arn, "name": "demo", "state": {"name": "running"}, "publicIpAddress": "1.1.1.1"}
+        row = aws_client._instance(source, region)
+        self.instances.return_value = [row]
+        status, data = self.call("GET", f"/{first}/instances", query={"region": region})
+        self.assertEqual(status, 200)
+        ref = data["items"][0]["instanceRef"]
+        self.assertEqual(aws_accounts.deployment_instance(first, region, ref), row)
+        self.assertEqual(self.instances.call_count, 2)
+        self.instances.assert_called_with(self.credentials, region)
+        for key, selected_region, current in (
+            (first, region, []), (first, region, [row, row]),
+            (first, region, [aws_client._instance({**source, "arn": arn.replace("abc-123", "abc-456")}, region)]),
+            (first, region, [aws_client._instance({**source, "publicIpAddress": "1.0.0.1"}, region)]),
+            (first, region, [aws_client._instance({**source, "state": {"name": "stopped"}}, region)]),
+            (first, "us-east-2", []),
+            (second, region, [aws_client._instance({**source, "arn": arn.replace("9012", "9013")}, region)]),
+        ):
+            self.instances.return_value = current
+            with self.subTest(key=key, region=selected_region, current=current), self.assertRaises(ReleaseError) as exc:
+                aws_accounts.deployment_instance(key, selected_region, ref)
+            self.assertEqual((exc.exception.code, exc.exception.status), ("lightsail_instance_changed", 409))
+            self.instances.assert_called_with(credentials if key == second else self.credentials, selected_region)
+
+    def test_deployment_invalid_parameters_and_missing_account_skip_aws(self):
+        key = self.create()["id"]
+        region = "us-east-1"
+        ref = "a" * 64
+        for args in ((None, region, ref), ("wrong", region, ref), (key, "unknown", ref),
+                     (key, region, ""), (key, region, "A" * 64), (key, region, [])):
+            with self.subTest(args=args), self.assertRaises(ReleaseError) as exc:
+                aws_accounts.deployment_instance(*args)
+            self.assertEqual(exc.exception.status, 422)
+        aws_accounts.remove_account(key)
+        with self.assertRaises(ReleaseError) as exc:
+            aws_accounts.deployment_instance(key, region, ref)
+        self.assertEqual((exc.exception.code, exc.exception.status), ("aws_account_not_found", 404))
+        self.instances.assert_not_called()
+
     def test_bad_replacement_does_not_change_existing_file(self):
         key = "/" + self.create()["id"]
         before = self.file.read_bytes()
