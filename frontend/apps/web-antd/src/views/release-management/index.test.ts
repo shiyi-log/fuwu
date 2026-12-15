@@ -38,7 +38,15 @@ vi.mock('ant-design-vue', async () => {
     Card: container, Form: Object.assign(container, { Item: container }), Input: Object.assign(input, { TextArea: input }),
     Modal: defineComponent({ props: ['open'], setup: (props, { slots }) => () => props.open ? h('section', slots.default?.()) : null }),
     Progress: container, Select: Object.assign(select, { Option: option }), Space: container, Spin: container, Tag: container,
-    Table: defineComponent({ props: ['dataSource'], setup: (props) => () => h('pre', JSON.stringify(props.dataSource)) }), message: messages,
+    Table: defineComponent({
+      props: ['columns', 'dataSource'],
+      setup: (props, { slots }) => () => h('div', [
+        h('pre', JSON.stringify(props.dataSource)),
+        ...(props.columns.some((column: { key: string }) => column.key === 'actions')
+          ? props.dataSource.map((record: unknown) => slots.bodyCell?.({ column: { key: 'actions' }, record }))
+          : []),
+      ]),
+    }), message: messages,
   };
 });
 import ReleasePage from './index.vue';
@@ -59,7 +67,12 @@ let app: App | undefined;
 let host: HTMLDivElement;
 async function mount() {
   host = document.createElement('div'); document.body.append(host);
-  app = createApp(ReleasePage); app.mount(host); await flush();
+  app = createApp(ReleasePage);
+  app.component('RouterLink', defineComponent({
+    props: ['to'],
+    setup: (props, { slots }) => () => h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.()),
+  }));
+  app.mount(host); await flush();
 }
 function button(text: string) {
   const found = [...host.querySelectorAll('button')].find((element) => element.textContent?.trim() === text);
@@ -78,6 +91,24 @@ beforeEach(() => {
 afterEach(() => { app?.unmount(); app = undefined; host?.remove(); vi.useRealTimers(); });
 
 describe('发行页面查询和手动同步', () => {
+  it('部署入口需要读取和部署权限，只携带已发布的项目、渠道、版本', async () => {
+    const release = { project_id: 'heyue', version: '1.0.15', channel: 'stable', status: 'published' };
+    api.getReleaseListApi.mockResolvedValue([release, { ...release, status: 'draft', version: '1.0.16' }]);
+    await mount();
+    expect(host.textContent).not.toContain('部署到服务器');
+    permissions.value = ['release.storage.read', 'release.storage.deploy'];
+    await flush();
+    const links = host.querySelectorAll('a[data-to]');
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe('部署到服务器');
+    expect(JSON.parse(links[0]!.getAttribute('data-to')!)).toEqual({
+      name: 'Deployments', query: { project: 'heyue', channel: 'stable', version: '1.0.15' },
+    });
+    permissions.value = ['release.storage.deploy'];
+    await flush();
+    expect(host.textContent).not.toContain('部署到服务器');
+  });
+
   it.each([
     ['published', '已同步 v1.0.14 到 stable'],
     ['already_published', 'Fuwu 已包含 GitHub 最新正式版 v1.0.14'],

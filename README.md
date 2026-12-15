@@ -79,6 +79,12 @@ Compose 可启动 MySQL 与 Redis 服务，但当前业务数据仍保存在 SQL
 
 系统设置支持全局 GitHub Personal Access Token。服务端只接受安全连接中的令牌，调用 GitHub `/user` 校验账号后，将令牌写入 `fuwu.config.json` 指定的 `0600` secrets 文件（可用 `FUWU_GITHUB_CREDENTIALS_FILE` 覆盖路径）；令牌不写入 SQLite、响应或日志。远端 Release staging 会按项目登记的仓库使用该全局授权读取私有 Release，并校验远端 `SHA256SUMS` 后再进入普通发布流程。
 
+## 部署发行到服务器
+
+在「服务器部署」选择已发布版本、单个制品和已登记的 AWS Lightsail 或普通 Linux 服务器，确认后通过 SSH 部署。管理台可查看进度和历史结果。也可从项目的「发行版本」直接带入对应版本。仅手动触发，不改变发行渠道指针。
+
+首次使用需要在服务端配置目标清单和 SSH 凭据，在目标机安装接收器和对应项目的部署脚本。详见[服务器部署指南](docs/SSH_DEPLOYMENT.md)和[目标清单示例](docs/fixtures/deploy-targets.example.json)。
+
 ## 文档
 
 - [项目台账](PROJECT_LEDGER.md)

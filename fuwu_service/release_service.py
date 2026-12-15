@@ -67,6 +67,51 @@ class ReleaseService:
             raise ReleaseError("object_not_found", "download object was not found", 404)
         return {"name": name, "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]}
 
+    def deployment_artifact(self, project: str, channel: str, version: str, name: str, *,
+                            verify_storage: bool = False) -> dict[str, Any]:
+        """按指定渠道的已发布记录定位单个制品，不读取或移动 latest 指针。"""
+        registered = self.repository.get_project(project)
+        if not registered or not registered["active"]:
+            raise ReleaseError("project_not_found", "project was not found", 404)
+        release = self.repository.get_release(project, validate_version(version), validate_channel(channel))
+        if not release or release["status"] != "published":
+            raise ReleaseError("release_not_found", "published release was not found", 404)
+        artifact = next((item for item in self.repository.list_artifacts(release["id"]) if item["name"] == name), None)
+        if not artifact or name in {"manifest.json", "SHA256SUMS"} or artifact["size"] <= 0:
+            raise ReleaseError("invalid_deploy_artifact", "deployment artifact is invalid", 422)
+        immutable, manifest_key, _ = self._keys(project, version, channel)
+        descriptor = {"key": f"{immutable}/{name}", "name": name, "size": artifact["size"], "sha256": artifact["sha256"]}
+        # 跨渠道推广可复用首发清单。渠道按发行记录确定，制品必须与清单及校验表同时匹配。
+        manifest = release["manifest"]
+        try:
+            checksums = manifest["checksums"]["entries"]
+            entries = [item for item in _asset_entries(manifest["assets"]) if item.get("name") == name]
+            valid = (
+                release["manifest_key"] == manifest_key and manifest["project"] == project
+                and manifest["version"] == version and manifest["revision"] == release["revision"]
+                and manifest["tag"] == release["tag"] and str(manifest["releaseId"]) == str(release["release_id"])
+                and manifest["publishedAt"] == release["published_at"] and "verificationSource" in manifest
+                and project_value(normalize_repository, manifest["repository"]) ==
+                    project_value(normalize_repository, registered["repository"]) ==
+                    project_value(normalize_repository, release["repository"])
+                and artifact["object_key"] == descriptor["key"] and checksums[name] == artifact["sha256"]
+                and len(entries) == 1 and all(entries[0].get(key) == value for key, value in descriptor.items())
+            )
+        except (KeyError, ReleaseError, TypeError):
+            valid = False
+        if not valid:
+            raise ReleaseError("storage_verification_failed", "release artifact verification failed", 502)
+        if verify_storage:
+            expected = json_bytes(manifest)
+            for key, digest, size in ((manifest_key, safe_digest(expected), len(expected)),
+                                      (descriptor["key"], descriptor["sha256"], descriptor["size"])):
+                head = self.store.head_object(key)
+                if head.get("size") != size or head.get("sha256") != digest:
+                    raise ReleaseError("storage_verification_failed", "release object verification failed", 502)
+            if self.store.get_object(manifest_key) != expected:
+                raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
+        return descriptor
+
     def public_storage_download(self, key: str) -> tuple[dict[str, Any], bool]:
         """Resolve an anonymous object-storage key through published records.
 
@@ -765,7 +810,8 @@ class ReleaseService:
             },
         }
 
-    def releases(self, project_id: str | None = None, channel: str | None = None) -> list[dict[str, Any]]:
+    def releases(self, project_id: str | None = None, channel: str | None = None, *,
+                 verify_objects: bool = True) -> list[dict[str, Any]]:
         if project_id is not None:
             project_id = project_value(validate_project_id, project_id)
         if channel is not None:
@@ -793,16 +839,18 @@ class ReleaseService:
                 return "unverified"
             return "verified"
 
-        if release_artifacts:
+        if verify_objects and release_artifacts:
             with ThreadPoolExecutor(max_workers=min(16, len(release_artifacts))) as executor:
                 head_statuses = list(executor.map(verify_heads, release_artifacts))
         else:
             head_statuses = []
 
         result = []
-        for (release, artifacts), head_status in zip(release_artifacts, head_statuses, strict=True):
+        for index, (release, artifacts) in enumerate(release_artifacts):
             latest = self.repository.get_latest(release["project_id"], release["channel"])
-            result.append({**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "objectHeadStatus": head_status, "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]})
+            result.append({**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]})
+            if verify_objects:
+                result[-1]["objectHeadStatus"] = head_statuses[index]
         return result
 
     def _job_summary(self, event_type: str, project_id: str | None = None, channel: str | None = None) -> dict[str, Any]:

@@ -1,5 +1,8 @@
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim
 
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY . .
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
