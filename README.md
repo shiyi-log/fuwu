@@ -2,6 +2,8 @@
 
 fuwu 为多个软件项目提供发行记录、制品校验、稳定版与测试版渠道指针、回滚、权限控制和审计。项目之间按独立仓库标识和授权范围隔离。
 
+在[「AWS 账号」](docs/AWS_ACCOUNTS.md)管理多个账号、验证身份并按区域查看 Lightsail 实例。通过 SSH 部署发行请参阅[服务器部署指南](docs/SSH_DEPLOYMENT.md)。
+
 ## 技术栈
 
 - 后端：Python 3.14、uv、轻量 HTTP 服务及 Django API 适配器。

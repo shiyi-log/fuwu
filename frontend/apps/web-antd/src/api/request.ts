@@ -94,6 +94,8 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
         // Authentication handling already redirects or refreshes the session.
         return;
       }
+      // AWS 页面按当前账号和区域展示错误，避免旧请求干扰新查询。
+      if (/^\/aws-accounts(?:\/|$)/.test(error?.config?.url ?? '')) return;
       if (
         status === 409 &&
         (error?.response?.data?.code === 'release_conflict' ||

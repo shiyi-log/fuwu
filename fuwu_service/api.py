@@ -7,7 +7,7 @@ import secrets
 import time
 from typing import Any, Mapping
 
-from . import auth
+from . import auth, aws_accounts
 from .administration import administration_store
 from .deployments import deployment_targets, list_deployments, queue_deployment
 from .errors import ReleaseError
@@ -51,7 +51,8 @@ def requires_generated_request_id(path: str) -> bool:
     cannot echo attacker-controlled values in the response.
     """
 
-    return path.startswith("/api/deployments/") or path in {
+    return path.startswith(("/api/deployments/", "/api/aws-accounts/")) or path in {
+        "/api/aws-accounts",
         "/api/auth/password-reset/code",
         "/api/auth/password-reset",
         "/api/settings/storage",
@@ -304,6 +305,31 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = service.rollback(body, actor=actor, request_id=request_id)
             else:
                 code, response = service.publish(body, actor=actor, request_id=request_id)
+        elif match := re.fullmatch(r"/api/aws-accounts(?:/([0-9a-f]{32})(?:/(verify|instances))?)?", path):
+            account, operation = match.groups()
+            route = "/api/aws-accounts" + ("/{id}" if account else "") + (f"/{operation}" if operation else "")
+            category, action = "settings", "aws_" + (operation or "accounts")
+            rbac.require(authorization, "aws.accounts.manage")
+            if not request_secure:
+                raise ReleaseError("secure_transport_required", "请通过 HTTPS 管理 AWS 账号。", 400)
+            if (query and (operation != "instances" or set(query) != {"region"})) or (
+                body and (operation or method not in {"POST", "PATCH"})
+            ):
+                raise ReleaseError("aws_account_invalid", "请检查 AWS 账号请求参数。", 422)
+            if not account and method == "GET":
+                code, response = 200, aws_accounts.list_accounts()
+            elif not account and method == "POST":
+                code, response = 201, aws_accounts.save_account(body)
+            elif operation == "verify" and method == "POST":
+                code, response = 200, aws_accounts.verify_account(account)
+            elif operation == "instances" and method == "GET":
+                code, response = 200, aws_accounts.instances(account, query.get("region", ""))
+            elif account and not operation and method == "PATCH":
+                code, response = 200, aws_accounts.save_account(body, account)
+            elif account and not operation and method == "DELETE":
+                code, response = 200, aws_accounts.remove_account(account)
+            else:
+                raise ReleaseError("method_not_allowed", "method is not allowed", 405)
         elif match := re.fullmatch(r"/api/deployments(?:/(targets|[0-9a-f]{32}))?", path):
             endpoint = match[1]
             category, action, route = "release", "deployments", "/api/deployments"

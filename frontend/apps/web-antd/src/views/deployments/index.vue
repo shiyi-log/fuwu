@@ -104,6 +104,11 @@ function selectProject(id: unknown) {
               @update:value="selectProject"
             />
             <Button :loading="loading" @click="reload++">刷新项目</Button>
+            <Button
+              v-if="hasAccessByCodes(['aws.accounts.manage'])"
+              class="sm:ml-auto"
+              @click="router.push({ name: 'AwsAccounts' })"
+            >管理 AWS 账号</Button>
           </div>
           <Alert v-if="failed" class="mt-4" type="error" show-icon message="项目读取失败，请刷新项目重试。" />
           <Alert v-else-if="!loading && !project" class="mt-4" type="warning" show-icon
