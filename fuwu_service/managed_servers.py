@@ -99,7 +99,10 @@ def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, req
         raise ReleaseError("lightsail_create_invalid", "请检查创建服务器的参数。", 422)
     region, name = aws_accounts._region(body["region"]), body["name"]
     project, channel = body["project"], validate_channel(body["channel"])
-    record = service.repository.get_project(project)
+    from .deployments import _repository
+
+    with _repository(service) as repo:
+        record = repo.get_project(project)
     if not record or not record["active"]:
         raise ReleaseError("project_not_found", "项目不存在或已停用。", 404)
     account = aws_accounts._account(key)
@@ -131,11 +134,13 @@ def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, req
             raise _uncertain() from None
         _store(directory / "registration", json.dumps(registration))
         script = startup_script(_generate_key(directory), project, channel)
-        if aws_accounts._account(key) != account or not (service.repository.get_project(project) or {}).get("active"):
-            raise ReleaseError("lightsail_create_conflict", "账号或项目已变更，请刷新后重试。", 409)
-        service.repository.audit_event("lightsail_create_requested", project_id=project, version=None,
-                                       channel=channel, actor=actor, request_id=request_id,
-                                       details={k: body[k] for k in ("region", "zone", "bundle", "blueprint", "price")})
+        # 计费请求的审计必须在独立事务中提交，不能随另一线程的发行事务回滚。
+        with _repository(service) as repo, repo.atomic():
+            if aws_accounts._account(key) != account or not (repo.get_project(project) or {}).get("active"):
+                raise ReleaseError("lightsail_create_conflict", "账号或项目已变更，请刷新后重试。", 409)
+            repo.audit_event("lightsail_create_requested", project_id=project, version=None,
+                             channel=channel, actor=actor, request_id=request_id,
+                             details={k: body[k] for k in ("region", "zone", "bundle", "blueprint", "price")})
         submitted = True
         aws_client.create_instance(account["credentials"], region, name=name, zone=body["zone"],
                                    blueprint=body["blueprint"], bundle=body["bundle"], user_data=script, token=token)

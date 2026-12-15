@@ -146,6 +146,33 @@ class ManagedServerTests(unittest.TestCase):
         self.assertNotEqual(directory, other)
         self.assertNotEqual(key, (other / "identity").read_bytes())
 
+    def test_rollback_of_parallel_publication_cannot_erase_creation_audit(self):
+        prepared = threading.Event()
+        other = self.new_service().repository
+        original = managed_servers._generate_key
+
+        def generate(directory):
+            result = original(directory)
+            prepared.set()
+            return result
+
+        def submit(*_args, **_kwargs):
+            entries = other.list_audit("demo")
+            self.assertEqual([row["event_type"] for row in entries], ["lightsail_create_requested"])
+
+        self.create.side_effect = submit
+        with patch.object(managed_servers, "_generate_key", side_effect=generate), ThreadPoolExecutor(1) as pool:
+            with self.assertRaisesRegex(RuntimeError, "取消发布"):
+                with self.service._mutation_lock, self.repo.atomic():
+                    future = pool.submit(self.call)
+                    self.assertTrue(prepared.wait(5))
+                    self.assertFalse(future.done())
+                    raise RuntimeError("取消发布")
+            self.assertEqual(future.result(timeout=5)[0], 202)
+        self.assertEqual(self.call()[0], 202)
+        self.create.assert_called_once()
+        self.assertEqual(len(self.repo.list_audit("demo")), 1)
+
     def test_concurrent_requests_only_submit_once(self):
         barrier = threading.Barrier(2)
 
