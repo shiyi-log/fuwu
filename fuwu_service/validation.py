@@ -80,7 +80,7 @@ def validate_revision(value: str) -> str:
 
 
 def validate_channel(value: str) -> str:
-    if value not in CHANNELS:
+    if not isinstance(value, str) or value not in CHANNELS:
         raise ReleaseError("invalid_channel", "channel must be stable or beta", 422)
     return value
 

@@ -105,6 +105,7 @@ class DeploymentTests(unittest.TestCase):
             ({"artifact": "manifest.json"}, 422), ({"artifact": "missing.tgz"}, 422),
             ({"version": "v1.2.3"}, 422), ({"version": "2.0.0"}, 404), ({"targetId": "other-test"}, 409),
             ({"channel": "beta"}, 409), ({"channel": "other"}, 422),
+            ({"channel": []}, 422), ({"channel": {}}, 422),
         ):
             with self.subTest(fields=fields):
                 self.assertEqual(self.call(body={**self.body, **fields})[0], expected)
