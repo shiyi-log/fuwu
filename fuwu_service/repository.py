@@ -16,15 +16,17 @@ from .validation import now_iso, project_value, validate_channel
 class SQLiteRepository:
     """Repository boundary. Replace this class with MySQL/Redis adapters later."""
 
-    def __init__(self, path: str | Path = ":memory:"):
+    def __init__(self, path: str | Path = ":memory:", *, migrate: bool = True):
         self.path = str(path)
         self._atomic_depth = 0
-        self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        # HTTP 线程和部署任务会并发读同一连接，不能复用尚在取行的预编译语句。
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, cached_statements=0, timeout=30)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=30000")
-        self._migrate()
+        if migrate:
+            self._migrate()
 
     def _commit(self) -> None:
         if not self._atomic_depth:
@@ -59,6 +61,14 @@ class SQLiteRepository:
             CREATE TABLE IF NOT EXISTS latest (project_id TEXT NOT NULL, channel TEXT NOT NULL, release_pk TEXT NOT NULL, version TEXT NOT NULL, digest TEXT NOT NULL, pointer_key TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id, channel), FOREIGN KEY(release_pk) REFERENCES releases(id));
             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, project_id TEXT, version TEXT, channel TEXT, actor TEXT NOT NULL, request_id TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS idempotency (request_id TEXT PRIMARY KEY, operation TEXT NOT NULL, status_code INTEGER NOT NULL, response_json TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS deployment_jobs (
+                job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
+                project_id TEXT NOT NULL REFERENCES projects(id), target_id TEXT NOT NULL,
+                status TEXT NOT NULL, job_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS deployments_by_project ON deployment_jobs(project_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS deployments_active_target
+                ON deployment_jobs(target_id) WHERE status IN ('queued', 'running');
             """
         )
         project_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(projects)")}
@@ -183,6 +193,51 @@ class SQLiteRepository:
 
     def list_artifacts(self, release_id: str) -> list[dict[str, Any]]:
         return [dict(row) for row in self.conn.execute("SELECT * FROM artifacts WHERE release_id=? ORDER BY name", (release_id,))]
+
+    def deployment_by_request(self, request_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT job_json FROM deployment_jobs WHERE request_id=?", (request_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def active_deployment(self, target_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT job_json FROM deployment_jobs WHERE target_id=? AND status IN ('queued', 'running')",
+            (target_id,),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def list_deployments(self, project: str, job_id: str | None = None) -> list[dict[str, Any]]:
+        if job_id:
+            rows = self.conn.execute(
+                "SELECT job_json FROM deployment_jobs WHERE project_id=? AND job_id=?", (project, job_id),
+            )
+        else:
+            rows = self.conn.execute(
+                "SELECT job_json FROM deployment_jobs WHERE project_id=? "
+                "ORDER BY status IN ('queued', 'running') DESC, rowid DESC LIMIT 50", (project,),
+            )
+        return [json.loads(row[0]) for row in rows]
+
+    def save_deployment(self, job: Mapping[str, Any], *, request_id: str | None = None) -> None:
+        data = json.dumps(job, ensure_ascii=False)
+        if request_id is not None:
+            self.conn.execute(
+                "INSERT INTO deployment_jobs(job_id,request_id,project_id,target_id,status,job_json) VALUES (?,?,?,?,?,?)",
+                (job["jobId"], request_id, job["project"], job["targetId"], job["status"], data),
+            )
+        else:
+            cursor = self.conn.execute(
+                "UPDATE deployment_jobs SET status=?,job_json=? WHERE job_id=? AND status IN ('queued', 'running')",
+                (job["status"], data, job["jobId"]),
+            )
+            if cursor.rowcount != 1:
+                raise ReleaseError("deployment_inactive", "deployment is no longer active", 409)
+        if job["status"] != "running":
+            self.audit_event(
+                "deploy", project_id=job["project"], version=job["version"], channel=job["channel"],
+                actor=job["actor"], request_id="deploy-" + job["jobId"],
+                details={key: job[key] for key in ("jobId", "artifact", "sha256", "status", "progress", "errorCode")},
+            )
+        self._commit()
 
     def list_audit(self, project_id: str | None = None, limit: int = 100, channel: str | None = None) -> list[dict[str, Any]]:
         predicates, args = [], []

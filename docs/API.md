@@ -23,6 +23,7 @@
 | --- | --- |
 | `release.storage.read` | 查询发行、存储状态和发行审计 |
 | `release.storage.publish` | 发布受保护的 staging/job 作业 |
+| `release.storage.deploy` | 手动部署及查询部署目标和任务，需同时拥有 `release.storage.read` |
 | `release.storage.rollback` | 回滚渠道指针；同时要求超级管理员和二次确认 |
 | `projects.manage` | 登记和更新项目元数据 |
 | `users.manage` | 管理账号和密码 |
@@ -56,6 +57,10 @@
 | `GET`、`POST`、`DELETE` | `/api/settings/github-authorization` | `settings.manage`；写入需安全连接 | 200 |
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
+| `GET` | `/api/deployments/targets?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
+| `POST` | `/api/deployments` | 发行读取、服务器部署、项目范围及安全连接 | 202 |
+| `GET` | `/api/deployments?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
+| `GET` | `/api/deployments/{jobId}?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
 | `GET` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
 | `GET` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
 | `GET`、`HEAD` | `/api/downloads/heyue/bootstrap/install.sh` | 公开；固定 Heyue 匿名安装引导 | 200；资产不可用为 503 |
@@ -121,7 +126,9 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 `GET /api/releases` 支持可选 `project` 和 `channel` 查询参数，发行记录字段使用实际 JSON 命名：`project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入；各制品另有独立 `sha256`。
 
-`GET /api/release-storage/status` 支持相同查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
+发行列表额外支持 `verifyObjects=false`，仅查询元数据并省略 `objectHeadStatus`。默认值为 `true`，其他值返回 `422 invalid_verify_objects`。部署任务独立读取并验证选定制品。
+
+`GET /api/release-storage/status` 支持 `project` 和 `channel` 查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 
 `GET /api/release-storage/audit` 支持 `project` 与 `channel` 查询参数，最多返回最近 100 条发行和指针事件。记录包含事件类型、项目、版本、渠道、操作者、request ID、时间和经筛选的详情。
 
@@ -205,6 +212,27 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 ```
 
 请求必须包含 `confirm=true` 和非空 `reason`。目标通过 `version` 或发行记录 `release_id` 指定。审计保存回滚前后指针、操作者、request ID、时间、原因、对象键和摘要。
+
+## 手动部署到服务器
+
+目标和接收器的配置见[服务器部署指南](SSH_DEPLOYMENT.md)。查询目标返回 `items`，每项仅包含 `id`、`name`、`project`、`channel`。客户端从 `/api/releases?project=demo&channel=stable&verifyObjects=false` 选择已发布版本和非空制品。服务端独立校验版本、制品和目标的绑定。
+
+`POST /api/deployments` 只接受以下六个字段。提交要求 HTTPS 或本机直连。
+
+```json
+{
+  "project": "demo",
+  "channel": "stable",
+  "version": "1.2.3",
+  "artifact": "index.html",
+  "targetId": "demo-lightsail",
+  "requestId": "f03079f645754332964fd591d71b6a2c"
+}
+```
+
+部署接口的操作日志请求 ID 由服务生成。请求体 `requestId` 专用于部署幂等，每次新操作使用随机 32 位小写十六进制字符串。相同操作人用相同参数重试会返回原任务，包括终态。更换操作人或参数复用此标识会返回 `409 idempotency_conflict`。同一目标存在活动任务时，其他提交返回 `409 deploy_target_busy`。清单不匹配时返回 `409 deploy_target_changed`。不接收主机、连接凭据、远端命令或自定义下载地址。
+
+提交和单任务查询返回 `{"job": {...}}`。任务包含 `jobId`、`project`、`version`、`channel`、`artifact`、`targetId`、`targetName`、`sha256`、`size`、`actor`、`status`、`progress`、`message`、`errorCode`、`createdAt`、`updatedAt`。状态为 `queued`、`running`、`succeeded` 或 `failed`。进度为阶段百分比，失败时也会到 100。查询其他项目下的任务返回 404，越权查询项目返回 403。列表以 `items` 返回本项目最多 50 条任务，活动任务优先，其余按提交顺序倒排。
 
 ## 操作日志
 

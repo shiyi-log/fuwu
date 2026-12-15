@@ -1,5 +1,7 @@
 # 启动与部署说明
 
+本文说明如何安装和更新 Fuwu 本身。如需从管理台手动将项目的发行部署到 AWS Lightsail 或其他 Linux 服务器，见[通过 SSH 部署发行](SSH_DEPLOYMENT.md)。
+
 ## 环境要求
 
 - 直接运行后端：Python 3.14 和 uv。
