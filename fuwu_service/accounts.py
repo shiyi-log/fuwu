@@ -33,7 +33,7 @@ from .errors import ReleaseError
 from .projects import ProjectInputError, validate_project_id
 
 KNOWN_PERMISSIONS = frozenset({
-    "release.storage.read", "release.storage.publish", "release.storage.rollback",
+    "release.storage.read", "release.storage.publish", "release.storage.rollback", "release.storage.deploy",
     "users.manage", "projects.manage", "logs.read", "settings.manage", "fuwu.update.manage",
 })
 ROLE_CATALOG = {

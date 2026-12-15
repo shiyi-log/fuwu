@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
 import json
 import os
 import secrets
@@ -16,6 +15,7 @@ from typing import Any, BinaryIO, Mapping
 
 from .errors import ReleaseError
 from .github_auth import get_github_authorization_store
+from .job_locks import acquire_job_lock as _lock
 from .release_service import ReleaseService
 from .runtime_config import release_sync_directory
 
@@ -36,29 +36,6 @@ def _now() -> str:
 
 def _job_id(value: str) -> bool:
     return len(value) == JOB_ID_LENGTH and all(char in "0123456789abcdef" for char in value)
-
-
-def _lock(name: str = "jobs.lock", *, blocking: bool = True) -> BinaryIO:
-    path = release_sync_directory() / name
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.parent.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
-            or (os.geteuid() == 0 and (info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700))):
-        raise ReleaseError("release_job_unavailable", "release job storage is unavailable", 503)
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(path, flags, 0o600)
-    info = os.fstat(descriptor)
-    if (not stat.S_ISREG(info.st_mode)
-            or (os.geteuid() == 0 and (info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600))):
-        os.close(descriptor)
-        raise ReleaseError("release_job_unavailable", "release job storage is unavailable", 503)
-    handle = os.fdopen(descriptor, "r+b")
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-    except BaseException:
-        handle.close()
-        raise
-    return handle
 
 
 def _read() -> dict[str, Any]:

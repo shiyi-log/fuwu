@@ -1,11 +1,16 @@
 import type { RouteRecordRaw } from 'vue-router';
-import { Grid, RotateCw, Settings, UserRoundPen } from '@vben/icons';
+import { ArrowUpToLine, Grid, RotateCw, Settings, UserRoundPen } from '@vben/icons';
 
 const routes: RouteRecordRaw[] = [
   {
     name: 'Projects', path: '/projects',
     component: () => import('#/views/projects/index.vue'),
     meta: { title: '项目列表', icon: Grid, order: -100 },
+  },
+  {
+    name: 'Deployments', path: '/deployments',
+    component: () => import('#/views/deployments/index.vue'),
+    meta: { title: '服务器部署', icon: ArrowUpToLine, order: 990, fullPathKey: false },
   },
   {
     name: 'Users', path: '/users',

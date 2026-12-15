@@ -1,0 +1,34 @@
+#!/usr/bin/python3 -I
+"""示例项目脚本，仅将稳定版的单个 index.html 原子替换到静态站点。"""
+
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+
+SITE = Path("/srv/fuwu-site")
+
+
+def deploy(source, version, channel, digest):
+    if channel != "stable" or source.name != "index.html":
+        return 1
+    # 在站点所在文件系统中暂存，校验写入内容后再一次性切换。
+    with tempfile.TemporaryDirectory(dir=SITE) as directory:
+        candidate = Path(directory) / "index.html"
+        shutil.copyfile(source, candidate)
+        checksum = hashlib.sha256()
+        with candidate.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(block)
+        if checksum.hexdigest() != digest:
+            return 1
+        candidate.chmod(0o644)
+        os.replace(candidate, SITE / "index.html")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(deploy(Path(sys.argv[1]), *sys.argv[2:]))

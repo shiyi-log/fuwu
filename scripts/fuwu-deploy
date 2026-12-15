@@ -1,0 +1,108 @@
+#!/usr/bin/python3 -I
+"""安装在 Linux 目标机上的 SSH 接收器，只调用本机预置的项目部署脚本。"""
+
+import fcntl
+import hashlib
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+HOOKS = Path("/etc/fuwu-deploy/hooks")
+HOOK_OWNER = 0
+STATE = Path("/var/lib/fuwu-deploy")
+HOOK_TIMEOUT = 420
+
+INVALID, BUSY, MISMATCH, UNAVAILABLE, FAILED, TIMED_OUT = range(20, 26)
+
+
+def valid(args):
+    if len(args) != 6:
+        return False
+    project, channel, version, name, digest, size = args
+    return (
+        re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", project)
+        and ".." not in project and not project.endswith((".", "-", "_"))
+        and channel in ("stable", "beta")
+        and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", name)
+        and name not in ("SHA256SUMS", "manifest.json")
+        and re.fullmatch(r"[0-9a-f]{64}", digest)
+        and re.fullmatch(r"[1-9][0-9]{0,18}", size)
+        and int(size) <= 2**63 - 1
+    )
+
+
+def ready(hook):
+    state = STATE.lstat()
+    if not stat.S_ISDIR(state.st_mode) or state.st_uid != os.geteuid() or stat.S_IMODE(state.st_mode) != 0o700:
+        return False
+    for item, expected_type in ((HOOKS.parent, stat.S_ISDIR), (HOOKS, stat.S_ISDIR), (hook, stat.S_ISREG)):
+        info = item.lstat()
+        if not expected_type(info.st_mode) or info.st_uid != HOOK_OWNER or info.st_mode & 0o022:
+            return False
+    return os.access(hook, os.X_OK)
+
+
+def receive(source, path, size, digest):
+    checksum = hashlib.sha256()
+    with path.open("xb") as output:
+        while size:
+            block = source.read(min(size, 1024 * 1024))
+            if not block:
+                return False
+            size -= len(block)
+            checksum.update(block)
+            output.write(block)
+    return not source.read(1) and checksum.hexdigest() == digest
+
+
+def run_hook(command, lock):
+    # 脚本继承锁，SSH 中断导致接收器退出时仍能阻止同项目并行切换。
+    with subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, pass_fds=(lock.fileno(),),
+    ) as process:
+        try:
+            return 0 if process.wait(timeout=HOOK_TIMEOUT) == 0 else FAILED
+        except subprocess.TimeoutExpired:
+            # 超时也要停止脚本派生的子进程，避免超时后继续切换版本。
+            os.killpg(process.pid, signal.SIGKILL)
+            return TIMED_OUT
+
+
+def main(args, source):
+    if not valid(args):
+        return INVALID
+    project, channel, version, name, digest, size = args
+    hook = HOOKS / project
+    try:
+        if not ready(hook):
+            return UNAVAILABLE
+        # 锁文件保持固定的 inode，释放锁后删除文件会导致后续部署锁定不同的文件。
+        fd = os.open(STATE / (project + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+b") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return BUSY
+            with tempfile.TemporaryDirectory(dir=STATE) as directory:
+                path = Path(directory) / name
+                if not receive(source, path, int(size), digest):
+                    return MISMATCH
+                return run_hook([hook, path, version, channel, digest], lock)
+    except OSError:
+        return UNAVAILABLE
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    result = main(sys.argv[1:], sys.stdin.buffer)
+    if result == 0:
+        print("FUWU_DEPLOY_OK")
+    sys.exit(result)
