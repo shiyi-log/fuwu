@@ -1,6 +1,6 @@
 services:
   api:
-    image: fuwu-api:${FUWU_IMAGE_TAG:-0.1.6}
+    image: fuwu-api:${FUWU_IMAGE_TAG:-0.1.7}
     build:
       context: .
       dockerfile: Dockerfile
@@ -52,7 +52,7 @@ services:
       retries: 10
 
   frontend:
-    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.1.6}
+    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.1.7}
     build:
       context: ./frontend
       dockerfile: Dockerfile

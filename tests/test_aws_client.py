@@ -1,5 +1,7 @@
 """不访问外网，使用模拟 HTTP 响应验证 AWS 客户端行为。"""
 
+import base64
+import json
 import os
 import unittest
 from unittest.mock import Mock, call, patch
@@ -14,6 +16,16 @@ _KEYS = {"accessKeyId": "EXAMPLEACCESS", "secretAccessKey": "private-canary", "s
 _ACCOUNT = "123456789012"
 _ARN = f"arn:aws:sts::{_ACCOUNT}:assumed-role/readonly/session"
 _REGION = "ap-southeast-1"
+_INSTANCE = {
+    "arn": f"arn:aws:lightsail:{_REGION}:{_ACCOUNT}:Instance/abc-123",
+    "name": "demo", "state": {"name": "running"}, "publicIpAddress": "1.1.1.1", "blueprintName": "Ubuntu",
+}
+_TOKEN = "ab" * 16
+_CREATE = {
+    "name": "demo", "zone": f"{_REGION}a", "blueprint": "ubuntu_24_04", "bundle": "nano_3_0",
+    "user_data": "#!/bin/sh\necho private-canary", "token": _TOKEN,
+}
+_ED25519 = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(range(32))).decode()
 
 
 class AwsClientTests(unittest.TestCase):
@@ -96,12 +108,187 @@ class AwsClientTests(unittest.TestCase):
         ]
         self.assertEqual(aws_client.list_instances(_KEYS, _REGION), [
             {"name": "demo", "state": "running", "availabilityZone": "ap-southeast-1a", "bundleId": "nano",
-             "publicIpAddress": "192.0.2.1", "privateIpAddress": "10.0.0.1", "blueprintName": "Linux"},
+             "publicIpAddress": "192.0.2.1", "privateIpAddress": "10.0.0.1", "blueprintName": "Linux",
+             "instanceRef": "", "managedToken": ""},
             {"name": "stopped", "state": "", "availabilityZone": "", "bundleId": "",
-             "publicIpAddress": "", "privateIpAddress": "", "blueprintName": ""},
+             "publicIpAddress": "", "privateIpAddress": "", "blueprintName": "", "instanceRef": "", "managedToken": ""},
         ])
         self.assertEqual(client.get_instances.call_args_list, [call(), call(pageToken="next")])
         client.close.assert_called_once()
+
+    def test_only_unique_well_formed_management_tag_is_retained(self):
+        client = self.client()
+        tag = {"key": "fuwu-id", "value": _TOKEN}
+        other = {"key": "other", "value": "private-canary"}
+        client.get_instances.return_value = {"instances": [
+            {**_INSTANCE, "tags": tags} for tags in (
+                [other, tag], [other], None, [tag, tag], [{**tag, "value": "private-canary"}],
+            )
+        ]}
+        rows = aws_client.list_instances(_KEYS, _REGION)
+        self.assertEqual([row["managedToken"] for row in rows], [_TOKEN, "", "", "", ""])
+        self.assertNotIn("private-canary", str(rows))
+
+    def test_creation_options_filter_by_region_blueprint_and_public_ipv4_with_pagination(self):
+        client = self.client()
+        client.get_regions.return_value = {"regions": [
+            {"name": _REGION, "availabilityZones": [
+                {"zoneName": f"{_REGION}b", "state": "available"},
+                {"zoneName": f"{_REGION}a", "state": "available"},
+                {"zoneName": f"{_REGION}c", "state": "unavailable"},
+                {"zoneName": "us-east-1a", "state": "available"},
+            ]},
+            {"name": "us-east-1", "availabilityZones": [{"zoneName": "us-east-1b", "state": "available"}]},
+        ]}
+        blueprint = {"blueprintId": "ubuntu_22_04", "name": "Ubuntu", "type": "os", "platform": "LINUX_UNIX",
+                     "isActive": True}
+        client.get_blueprints.side_effect = [
+            {"blueprints": [blueprint, {**blueprint, "blueprintId": "ubuntu_20_04"}], "nextPageToken": "bp"},
+            {"blueprints": [{**blueprint, "blueprintId": "ubuntu_24_04"}]},
+        ]
+        bundle = {"bundleId": "nano_3_0", "name": "Nano", "isActive": True, "price": 5.0,
+                  "supportedPlatforms": ["LINUX_UNIX"], "publicIpv4AddressCount": 1}
+        client.get_bundles.side_effect = [
+            {"bundles": [{**bundle, "bundleId": "micro_3_0", "name": "Micro", "price": 7.0},
+                         {**bundle, "supportedPlatforms": ["WINDOWS"]}, {**bundle, "isActive": False},
+                         {**bundle, "supportedAppCategories": ["LfR"]}, {**bundle, "publicIpv4AddressCount": 0},
+                         {**bundle, "price": float("nan")}, {**bundle, "price": True}], "nextPageToken": "size"},
+            {"bundles": [bundle]},
+        ]
+        self.assertEqual(aws_client.creation_options(_KEYS, _REGION), {
+            "zones": [f"{_REGION}a", f"{_REGION}b"],
+            "blueprints": [{"id": "ubuntu_24_04", "name": "Ubuntu 24.04 LTS"},
+                           {"id": "ubuntu_22_04", "name": "Ubuntu 22.04 LTS"}],
+            "bundles": [{"id": "nano_3_0", "name": "Nano", "price": 5.0},
+                        {"id": "micro_3_0", "name": "Micro", "price": 7.0}],
+        })
+        client.get_regions.assert_called_once_with(includeAvailabilityZones=True)
+        self.assertEqual(client.get_blueprints.call_args_list, [
+            call(includeInactive=False), call(includeInactive=False, pageToken="bp"),
+        ])
+        self.assertEqual(client.get_bundles.call_args_list, [
+            call(includeInactive=False), call(includeInactive=False, pageToken="size"),
+        ])
+        client.get_blueprints.side_effect = None
+        client.get_bundles.side_effect = None
+        client.get_blueprints.return_value = {"blueprints": [
+            {**blueprint, "isActive": False}, {**blueprint, "type": "app"},
+            {**blueprint, "platform": "WINDOWS"}, {**blueprint, "appCategory": "LfR"},
+        ]}
+        client.get_bundles.return_value = {"bundles": []}
+        self.assertEqual(aws_client.creation_options(_KEYS, _REGION)["blueprints"], [])
+        client.get_bundles.return_value = {"bundles": [bundle], "nextPageToken": "loop"}
+        with self.assertRaises(ReleaseError) as exc:
+            aws_client.creation_options(_KEYS, _REGION)
+        self.assertEqual(exc.exception.code, "aws_response_invalid")
+
+    def test_create_submits_one_dualstack_instance_and_never_retries(self):
+        def reply(request):
+            raw = Mock()
+            raw.stream.return_value = [b'{"operations":[{"status":"Started"}]}']
+            return AWSResponse(request.url, 200, {}, raw)
+
+        self.send.side_effect = reply
+        self.assertIsNone(aws_client.create_instance(_KEYS, _REGION, **_CREATE))
+        self.send.assert_called_once()
+        request = self.send.call_args.args[0]
+        self.assertTrue(request.headers["X-Amz-Target"].endswith(b".CreateInstances"))
+        self.assertEqual(json.loads(request.body), {
+            "instanceNames": ["demo"], "blueprintId": "ubuntu_24_04", "bundleId": "nano_3_0",
+            "availabilityZone": f"{_REGION}a", "ipAddressType": "dualstack",
+            "userData": _CREATE["user_data"], "tags": [{"key": "fuwu-id", "value": _TOKEN}],
+        })
+        self.send.reset_mock()
+        self.send.side_effect = ReadTimeoutError(endpoint_url="private-canary")
+        with self.assertRaises(ReleaseError) as exc:
+            aws_client.create_instance(_KEYS, _REGION, **_CREATE)
+        self.assertEqual(exc.exception.code, "aws_timeout")
+        self.assertIn("避免重复创建", str(exc.exception))
+        self.assertNotIn("canary", str(exc.exception))
+        self.send.assert_called_once()
+
+    def test_create_rejects_bad_options_and_sanitizes_errors(self):
+        client = self.client()
+        for changes in ({"zone": "us-east-1a"}, {"token": "wrong"}, {"token": None}, {"blueprint": "ubuntu_20_04"}):
+            with self.assertRaises(ReleaseError) as exc:
+                aws_client.create_instance(_KEYS, _REGION, **{**_CREATE, **changes})
+            self.assertEqual(exc.exception.status, 422)
+        client.create_instances.assert_not_called()
+        client.create_instances.side_effect = [
+            {"operations": [{"status": "Failed", "errorDetails": "private-canary"}]},
+            {"operations": []},
+            ClientError({"Error": {"Code": "AccessDeniedException", "Message": "private-canary"}}, "CreateInstances"),
+        ]
+        for code in ("lightsail_create_failed", "aws_response_invalid", "aws_access_denied"):
+            with self.assertRaises(ReleaseError) as exc:
+                aws_client.create_instance(_KEYS, _REGION, **_CREATE)
+            self.assertEqual(exc.exception.code, code)
+            self.assertNotIn("GetInstances", str(exc.exception))
+            self.assertNotIn("canary", str(exc.exception))
+            if code == "aws_access_denied":
+                self.assertIn("lightsail:CreateInstances", str(exc.exception))
+                self.assertIn("lightsail:TagResource", str(exc.exception))
+
+    def test_host_keys_are_bound_to_exact_name_and_ip_and_ignore_temporary_credentials(self):
+        client = self.client()
+        key = {"algorithm": "ssh-ed25519", "publicKey": _ED25519}
+        details = {"instanceName": "demo", "ipAddress": "1.1.1.1", "protocol": "ssh",
+                   "privateKey": "private-canary", "certKey": "temporary-canary", "hostKeys": [key]}
+        for host_key in (key, {**key, "publicKey": f"ssh-ed25519 {_ED25519} private-canary\n"},
+                         {"publicKey": f"ssh-ed25519 {_ED25519}"}):
+            client.get_instance_access_details.return_value = {
+                "accessDetails": {**details, "hostKeys": [host_key]},
+            }
+            self.assertEqual(aws_client.instance_hosts(_KEYS, _REGION, "demo", "1.1.1.1"),
+                             f"1.1.1.1 ssh-ed25519 {_ED25519}\n")
+            client.get_instance_access_details.assert_called_with(instanceName="demo", protocol="ssh")
+        for changes, code in (
+            ({"instanceName": "other"}, "lightsail_instance_changed"),
+            ({"ipAddress": "1.0.0.1"}, "lightsail_instance_changed"),
+            ({"protocol": "rdp"}, "aws_response_invalid"),
+            ({"hostKeys": []}, "lightsail_host_keys_unavailable"),
+            ({"hostKeys": [{**key, "algorithm": "ssh-rsa"}]}, "lightsail_host_keys_unavailable"),
+            ({"hostKeys": [{**key, "publicKey": "not-base64"}]}, "lightsail_host_keys_unavailable"),
+            ({"hostKeys": [{**key, "publicKey": f"ssh-ed25519 {_ED25519}\n* ssh-ed25519 {_ED25519}"}]},
+             "lightsail_host_keys_unavailable"),
+        ):
+            client.get_instance_access_details.return_value = {"accessDetails": {**details, **changes}}
+            with self.assertRaises(ReleaseError) as exc:
+                aws_client.instance_hosts(_KEYS, _REGION, "demo", "1.1.1.1")
+            self.assertEqual(exc.exception.code, code)
+            self.assertNotIn("canary", str(exc.exception))
+
+    def test_instance_ref_binds_identity_name_and_public_ip_without_exposing_arn(self):
+        client = self.client()
+        client.get_instances.return_value = {"instances": [
+            _INSTANCE, {**_INSTANCE, "privateIpAddress": "10.0.0.1"},
+            {**_INSTANCE, "arn": _INSTANCE["arn"].replace("abc-123", "abc-456")},
+            {**_INSTANCE, "arn": _INSTANCE["arn"].replace(_ACCOUNT, "123456789013")},
+            {**_INSTANCE, "name": "other"}, {**_INSTANCE, "publicIpAddress": "1.0.0.1"},
+        ]}
+        rows = aws_client.list_instances(_KEYS, _REGION)
+        self.assertNotIn("arn", str(rows))
+        refs = [row["instanceRef"] for row in rows]
+        for value in refs:
+            self.assertRegex(value, r"^[a-f0-9]{64}$")
+        self.assertEqual(refs[0], refs[1])
+        self.assertEqual(len(set(refs)), len(refs) - 1)
+
+    def test_unusable_instances_are_visible_without_deployment_references(self):
+        client = self.client()
+        changes = [
+            {"arn": ""}, {"arn": _INSTANCE["arn"].replace(_REGION, "us-east-1")},
+            {"name": ""}, {"state": {"name": "stopped"}}, {"state": None},
+            {"blueprintName": "Windows Server 2022"}, {"blueprintId": "windows_server_2019"},
+            {"bundleId": "nano_WINDOWS"},
+        ]
+        changes.extend({"publicIpAddress": address} for address in (
+            None, "", "example.org", "127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "192.0.2.1",
+            "224.0.0.1", "255.255.255.255", "2001:4860:4860::8888",
+        ))
+        client.get_instances.return_value = {"instances": [{**_INSTANCE, **change} for change in changes]}
+        rows = aws_client.list_instances(_KEYS, _REGION)
+        self.assertEqual([row["instanceRef"] for row in rows], [""] * len(changes))
 
     def test_bad_pages_never_return_partial_results(self):
         client = self.client()

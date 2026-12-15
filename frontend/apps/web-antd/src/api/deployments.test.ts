@@ -4,10 +4,11 @@ import {
   createDeploymentApi,
   getDeploymentTargetsApi,
   getDeploymentsApi,
+  removeDeploymentTargetApi,
   type DeploymentJob,
 } from './deployments';
 
-const client = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const client = vi.hoisted(() => ({ delete: vi.fn(), get: vi.fn(), post: vi.fn() }));
 vi.mock('#/api/request', () => ({ requestClient: client }));
 
 const target = { id: 'web-01', name: '网站一号', project: 'demo', channel: 'stable' };
@@ -40,10 +41,21 @@ describe('服务器部署接口', () => {
   it('按项目读取目标和任务记录', async () => {
     const options = { params: { project: 'demo' }, responseReturn: 'body' };
     client.get.mockResolvedValueOnce({ items: [target] }).mockResolvedValueOnce({ items: [job] });
-    await expect(getDeploymentTargetsApi('demo')).resolves.toEqual([target]);
+    await expect(getDeploymentTargetsApi('demo')).resolves.toEqual({ items: [target], unavailable: [] });
     await expect(getDeploymentsApi('demo')).resolves.toEqual([job]);
-    expect(client.get).toHaveBeenNthCalledWith(1, '/deployments/targets', options);
+    expect(client.get).toHaveBeenNthCalledWith(1, '/deployments/targets', { ...options, timeout: 25_000 });
     expect(client.get).toHaveBeenNthCalledWith(2, '/deployments', options);
+  });
+
+  it('失效目标单独返回，拒绝跨项目、非导入和重复标识的失效目标', async () => {
+    const invalid = { ...target, id: 'ls-broken', source: 'lightsail' };
+    const groups = { items: [target], unavailable: [invalid] };
+    client.get.mockResolvedValueOnce(groups);
+    await expect(getDeploymentTargetsApi('demo')).resolves.toEqual(groups);
+    for (const change of [{ project: 'other' }, { source: undefined }, { id: target.id }]) {
+      client.get.mockResolvedValueOnce({ items: [target], unavailable: [{ ...invalid, ...change }] });
+      await expect(getDeploymentTargetsApi('demo')).rejects.toThrow('deployment_targets_invalid');
+    }
   });
 
   it('拒绝混入其他项目的目标和任务', async () => {
@@ -52,6 +64,17 @@ describe('服务器部署接口', () => {
       .mockResolvedValueOnce({ items: [job, { ...job, project: 'other' }] });
     await expect(getDeploymentTargetsApi('demo')).rejects.toThrow('deployment_targets_invalid');
     await expect(getDeploymentsApi('demo')).rejects.toThrow('deployment_jobs_invalid');
+  });
+
+  it('按项目和目标标识移除本地部署目标，响应必须明确确认删除', async () => {
+    client.delete.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce({ deleted: false });
+    await removeDeploymentTargetApi('demo', 'sg/01');
+    expect(client.delete).toHaveBeenCalledExactlyOnceWith('/deployments/targets/sg%2F01', {
+      params: { project: 'demo' }, responseReturn: 'body',
+    });
+    await expect(removeDeploymentTargetApi('demo', 'sg')).rejects.toThrow(
+      'deployment_target_removal_unconfirmed',
+    );
   });
 
   it('仅提交指定的六个字段并保留重试用的幂等键', async () => {

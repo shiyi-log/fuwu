@@ -11,10 +11,11 @@ const api = vi.hoisted(() => ({
   getDeploymentTargetsApi: vi.fn(),
   getDeploymentsApi: vi.fn(),
   createDeploymentApi: vi.fn(),
+  removeDeploymentTargetApi: vi.fn(),
   listProjectsApi: vi.fn(),
   getReleaseListApi: vi.fn(),
 }));
-const route = reactive({ query: {} as Record<string, string> });
+const route = reactive({ query: {} as Record<string, string | undefined> });
 const push = vi.fn();
 const permissions = shallowRef<string[]>([]);
 const user = reactive({ userInfo: { userId: 'operator' } });
@@ -84,6 +85,8 @@ vi.mock('ant-design-vue', async () => {
 });
 
 const target = { project: 'demo', channel: 'stable', name: '新加坡节点', id: 'sg' };
+const imported = { ...target, id: 'ls-sg', name: '新加坡应用', source: 'lightsail' };
+const targetList = (...items: (typeof target)[]) => ({ items, unavailable: [] });
 const pkg = { name: 'demo.tar.gz', size: 8192, sha256: 'f'.repeat(64) };
 const release = {
   project_id: 'demo', channel: 'stable', version: '1.2.0', status: 'published',
@@ -144,7 +147,7 @@ beforeEach(() => {
     { id: 'inactive', name: '停用项目', active: false },
   ]);
   api.getReleaseListApi.mockResolvedValue([release, { ...release, version: '0.1.1', status: 'draft' }]);
-  api.getDeploymentTargetsApi.mockResolvedValue([target, { ...target, channel: 'beta', id: 'preview' }]);
+  api.getDeploymentTargetsApi.mockResolvedValue(targetList(target, { ...target, channel: 'beta', id: 'preview' }));
   api.getDeploymentsApi.mockResolvedValue([]);
   api.createDeploymentApi.mockResolvedValue(job);
 });
@@ -157,10 +160,10 @@ afterEach(() => {
 describe('服务器部署', () => {
   it('仅持有 AWS 管理权限时提供账号入口，跳转不会提交部署', async () => {
     await mount();
-    expect(host.textContent).not.toContain('管理 AWS 账号');
+    expect(host.textContent).not.toContain('从 Lightsail 导入目标');
     permissions.value = [...permissions.value, 'aws.accounts.manage'];
     await flush();
-    button('管理 AWS 账号').click();
+    button('从 Lightsail 导入目标').click();
     expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'AwsAccounts' });
     expect(api.createDeploymentApi).not.toHaveBeenCalled();
   });
@@ -230,6 +233,188 @@ describe('服务器部署', () => {
     expect(select('已发布版本').value).toBe('');
     expect(select('目标服务器').value).toBe('');
     expect(api.createDeploymentApi).not.toHaveBeenCalled();
+  });
+
+  it('按导入链接选中项目、渠道和实例，刷新保留选择，确认后才部署指定制品', async () => {
+    const scope = { project: 'other', channel: 'beta', targetId: imported.id };
+    route.query = scope;
+    api.getDeploymentTargetsApi.mockResolvedValue(targetList(
+      { ...target, project: 'other', channel: 'beta' },
+      { ...imported, project: 'other', channel: 'beta' },
+    ));
+    api.getReleaseListApi.mockResolvedValue([{
+      ...release, project_id: 'other', channel: 'beta',
+      artifacts: [pkg, { ...pkg, name: 'bundle.zip' }],
+    }]);
+    api.createDeploymentApi.mockResolvedValue({ ...job, ...scope, artifact: 'bundle.zip' });
+    await mount();
+    expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('other', 'beta', false);
+    expect(select('项目').value).toBe('other');
+    expect(select('发行渠道').value).toBe('beta');
+    expect(select('目标服务器').value).toBe(imported.id);
+    expect(host.textContent).toContain('已选择 Lightsail 目标');
+    expect(host.textContent).not.toContain('移除部署目标');
+    expect(button('部署到服务器').disabled).toBe(true);
+    await choose('已发布版本', release.version);
+    expect(button('部署到服务器').disabled).toBe(true);
+    await choose('部署制品', 'bundle.zip');
+    button('刷新版本和目标').click();
+    await flush();
+    button('刷新项目').click();
+    await flush();
+    expect(select('已发布版本').value).toBe(release.version);
+    expect(select('部署制品').value).toBe('bundle.zip');
+    expect(select('目标服务器').value).toBe(imported.id);
+    button('部署到服务器').click();
+    await flush();
+    expect(host.querySelector('section')?.textContent).toContain('新加坡应用（ls-sg）');
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+    button('确认部署').click();
+    await flush();
+    expect(api.createDeploymentApi).toHaveBeenCalledExactlyOnceWith({
+      ...scope, version: release.version, artifact: 'bundle.zip', requestId: expect.any(String),
+    });
+    expect(host.textContent).toContain('排队中');
+  });
+
+  it.each([
+    { project: 'demo', channel: 'stable', targetId: 'preview' },
+    { project: 'demo', channel: 'stable', targetId: 'missing' },
+    { project: 'demo', channel: 'invalid', targetId: 'sg' },
+    { channel: 'stable', targetId: 'sg' },
+    { project: 'demo', targetId: 'sg' },
+  ])('链接范围不匹配或目标丢失时不回退到其他服务器 %j', async (query) => {
+    route.query = query;
+    await mount();
+    await choose('已发布版本', release.version);
+    expect(select('目标服务器').value).toBe('');
+    expect(host.textContent).toContain('请重新选择');
+    expect(button('部署到服务器').disabled).toBe(true);
+  });
+
+  it('同项目再次导入时使用新目标，刷新发现已移除时清空，切换项目或渠道不沿用', async () => {
+    route.query = { project: 'demo', channel: 'stable', targetId: imported.id };
+    const another = { ...imported, id: 'ls-02' };
+    api.getDeploymentTargetsApi.mockResolvedValue(targetList(imported, another));
+    await mount();
+    route.query = { ...route.query, targetId: another.id };
+    await flush();
+    expect(select('目标服务器').value).toBe(another.id);
+    api.getDeploymentTargetsApi.mockResolvedValueOnce(targetList(imported));
+    button('刷新版本和目标').click();
+    await flush();
+    expect(select('目标服务器').value).toBe('');
+    expect(host.textContent).toContain('指定目标在当前项目或渠道不可用');
+    await choose('目标服务器', imported.id);
+    await choose('发行渠道', 'beta');
+    await choose('发行渠道', 'stable');
+    expect(select('目标服务器').value).toBe('');
+    await choose('目标服务器', imported.id);
+    api.getDeploymentTargetsApi.mockResolvedValueOnce(targetList({ ...imported, project: 'other' }));
+    await choose('项目', 'other');
+    expect(select('目标服务器').value).toBe('');
+    expect(route.query).toEqual({ project: 'other' });
+  });
+
+  it('读取目标失败时禁用操作，重试仅恢复通过列表核对的预选项', async () => {
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    route.query = { project: 'demo', channel: 'stable', targetId: imported.id, version: release.version };
+    api.getDeploymentTargetsApi.mockRejectedValueOnce(new Error()).mockResolvedValue(targetList(target, imported));
+    await mount();
+    expect(button('部署到服务器').disabled).toBe(true);
+    expect(host.textContent).not.toContain('移除部署目标');
+    button('刷新版本和目标').click();
+    await flush();
+    expect(select('目标服务器').value).toBe(imported.id);
+    expect(select('部署制品').value).toBe(pkg.name);
+    expect(button('部署到服务器').disabled).toBe(false);
+    api.getDeploymentTargetsApi.mockRejectedValueOnce(new Error());
+    button('刷新版本和目标').click();
+    await flush();
+    expect(button('部署到服务器').disabled).toBe(true);
+    expect(host.textContent).not.toContain('移除部署目标');
+  });
+
+  it('只允许有 AWS 管理权限的用户二次确认移除导入目标，保留本地配置目标和历史', async () => {
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    api.getDeploymentTargetsApi.mockResolvedValue(targetList(target, imported));
+    api.getDeploymentsApi.mockResolvedValue([{ ...job, targetId: imported.id, status: 'succeeded' }]);
+    await mount();
+    await choose('目标服务器', target.id);
+    expect(host.textContent).not.toContain('移除部署目标');
+    await choose('目标服务器', imported.id);
+    button('移除部署目标').click();
+    await flush();
+    expect(host.querySelector('section')?.textContent).toContain('不会删除 Lightsail 实例');
+    expect(host.querySelector('section')?.textContent).toContain('新加坡应用（ls-sg）');
+    button('取消').click();
+    await flush();
+    expect(api.removeDeploymentTargetApi).not.toHaveBeenCalled();
+    button('移除部署目标').click();
+    await flush();
+    permissions.value = ['release.storage.read', 'release.storage.deploy'];
+    await flush();
+    expect(host.querySelector('section')).toBeNull();
+    expect(host.textContent).not.toContain('移除部署目标');
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    await flush();
+    button('移除部署目标').click();
+    await flush();
+    button('确认移除').click();
+    button('确认移除').click();
+    await flush();
+    expect(api.removeDeploymentTargetApi).toHaveBeenCalledExactlyOnceWith('demo', imported.id);
+    expect(select('目标服务器').value).toBe('');
+    expect(select('目标服务器').textContent).toContain(target.name);
+    expect(select('目标服务器').textContent).not.toContain(imported.name);
+    expect(host.textContent).toContain('部署成功');
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+  });
+
+  it('移除遇到并发部署时保留目标并刷新任务，任务结束前禁止部署和移除', async () => {
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    route.query = { project: 'demo', channel: 'stable', targetId: imported.id, version: release.version };
+    api.getDeploymentTargetsApi.mockResolvedValue(targetList(imported));
+    api.removeDeploymentTargetApi.mockRejectedValueOnce({ status: 409 });
+    await mount();
+    api.getDeploymentsApi.mockResolvedValue([{ ...job, targetId: imported.id }]);
+    button('移除部署目标').click();
+    await flush();
+    button('确认移除').click();
+    await flush();
+    expect(select('目标服务器').value).toBe(imported.id);
+    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('请等待任务结束后再移除');
+    expect(button('移除部署目标').disabled).toBe(true);
+    expect(button('部署到服务器').disabled).toBe(true);
+  });
+
+  it('单独列出当前渠道的失效实例，仅允许管理员移除，保留另一台已选服务器', async () => {
+    route.query = { project: 'demo', channel: 'stable', targetId: imported.id, version: release.version };
+    api.getDeploymentTargetsApi.mockResolvedValue({
+      items: [target],
+      unavailable: [imported, { ...imported, id: 'ls-beta', name: '测试服务器', channel: 'beta' }],
+    });
+    await mount();
+    expect(host.textContent).toContain('SSH 登录或绑定不可用');
+    expect(host.textContent).toContain('新加坡应用（ls-sg）');
+    expect(host.textContent).not.toContain('测试服务器');
+    expect(select('目标服务器').textContent).not.toContain(imported.name);
+    expect(select('目标服务器').value).toBe('');
+    expect(button('部署到服务器').disabled).toBe(true);
+    expect(host.textContent).not.toContain('移除失效目标');
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    await choose('目标服务器', target.id);
+    button('移除失效目标').click();
+    await flush();
+    expect(host.querySelector('section')?.textContent).toContain('新加坡应用（ls-sg）');
+    expect(api.removeDeploymentTargetApi).not.toHaveBeenCalled();
+    button('确认移除').click();
+    await flush();
+    expect(api.removeDeploymentTargetApi).toHaveBeenCalledExactlyOnceWith('demo', imported.id);
+    expect(host.textContent).not.toContain('SSH 登录或绑定不可用');
+    expect(select('目标服务器').value).toBe(target.id);
+    expect(button('部署到服务器').disabled).toBe(false);
   });
 
   it('切换项目后忽略旧请求，再次进入恢复当前项目和运行任务', async () => {

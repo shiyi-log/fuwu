@@ -22,7 +22,8 @@ from typing import BinaryIO
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r"^[0-9]\.[0-9]\.[0-9]$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-SOURCE_FILES = (".python-version", "manage.py", "pyproject.toml", "uv.lock")
+SOURCE_FILES = (".python-version", "manage.py", "pyproject.toml", "uv.lock",
+                "scripts/fuwu-deploy", "scripts/examples/deploy-release-file")
 SOURCE_DIRS = ("config", "fuwu_service", "release_api")
 FRONTEND_DIST = "frontend/apps/web-antd/dist"
 
@@ -169,6 +170,7 @@ def build(args: argparse.Namespace) -> Path:
         bundle_root = temporary_path / "bundle"
         bundle_root.mkdir()
         for relative in SOURCE_FILES:
+            (bundle_root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(checkout / relative, bundle_root / relative)
         for relative in SOURCE_DIRS:
             shutil.copytree(checkout / relative, bundle_root / relative, symlinks=True)

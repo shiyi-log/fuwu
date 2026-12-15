@@ -114,7 +114,9 @@ async function save() {
         />
       </Form.Item>
       <p class="mb-0 text-sm text-gray-500">
-        保存时校验 AWS 身份，读取实例时检查 Lightsail 权限。建议单独授予 lightsail:GetInstances 只读权限。
+        保存时校验 AWS 身份。仅查看实例需要 lightsail:GetInstances 权限。
+        <a href="https://github.com/shiyi-log/fuwu/blob/main/docs/AWS_ACCOUNTS.md"
+          target="_blank" rel="noopener noreferrer">查看创建和部署所需权限</a>
       </p>
       <Alert v-if="error" class="mt-3" type="error" :message="error" show-icon />
     </Form>

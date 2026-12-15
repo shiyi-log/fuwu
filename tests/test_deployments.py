@@ -33,6 +33,7 @@ class DeploymentTests(unittest.TestCase):
                                    self.root / "identity", self.root / "known_hosts")
         targets = [self.target, replace(self.target, project="other", id="other-test")]
         self.targets = self.enterContext(patch.object(deployments, "load_targets", return_value=targets))
+        self.enterContext(patch.object(deployments, "login_ready", return_value=True))
         self.send = self.enterContext(patch.object(deployments, "send_artifact"))
         permissions = ["release.storage.read", "release.storage.deploy"]
         self.rbac = RBAC({"staff": permissions, "operator": permissions, "reader": permissions[:1],
