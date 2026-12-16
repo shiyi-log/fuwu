@@ -44,7 +44,8 @@ async function generateAccess(options: GenerateMenuAndRoutesOptions) {
   if (root) root.children.length = 0;
   const routes = options.routes.filter((route) =>
     (route.name !== 'Users' || codes.includes('users.manage')) &&
-    (route.name !== 'SystemUpdate' || codes.includes('fuwu.update.manage')),
+    (route.name !== 'SystemUpdate' || codes.includes('fuwu.update.manage')) &&
+    (route.name !== 'RuntimeStatus' || codes.includes('settings.manage')),
   );
   return generateAccessible('frontend', {
     ...options, routes: [...routes, ...projectRoutes],

@@ -1,4 +1,5 @@
 export {
+  Activity,
   TextAlignCenter as AlignCenter,
   TextAlignStart as AlignLeft,
   TextAlignEnd as AlignRight,

@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { ZodType } from 'zod';
-
 import type {
   FormActions,
   FormFieldProps,
@@ -31,14 +29,13 @@ import {
 } from '@vben-core/shadcn-ui';
 import { cn, isFunction, isObject, isString } from '@vben-core/shared/utils';
 
-import { toTypedSchema } from '@vee-validate/zod';
 import { useFieldError, useFormValues } from 'vee-validate';
 
 import { injectComponentRefMap } from '../use-form-context';
 import { injectRenderFormProps, useFormContext } from './context';
 import useDependencies from './dependencies';
 import FormLabel from './form-label.vue';
-import { isEventObjectLike } from './helper';
+import { isEventObjectLike, isZodFieldRequired, toFieldSchema } from './helper';
 
 interface Props extends FormFieldProps {}
 
@@ -142,18 +139,7 @@ const shouldRequired = computed(() => {
     return ['required', 'selectRequired'].includes(currentRules.value);
   }
 
-  let isOptional = currentRules?.value?.isOptional?.();
-
-  // 如果有设置默认值，则不是必填，需要特殊处理
-  const typeName = currentRules?.value?._def?.typeName;
-  if (typeName === 'ZodDefault') {
-    const innerType = currentRules?.value?._def.innerType;
-    if (innerType) {
-      isOptional = innerType.isOptional?.();
-    }
-  }
-
-  return !isOptional;
+  return isZodFieldRequired(currentRules.value);
 });
 
 const fieldRules = computed(() => {
@@ -161,7 +147,7 @@ const fieldRules = computed(() => {
     return null;
   }
 
-  let rules = currentRules.value;
+  const rules = currentRules.value;
   if (!rules) {
     return isRequired.value ? 'required' : null;
   }
@@ -170,14 +156,7 @@ const fieldRules = computed(() => {
     return rules;
   }
 
-  const isOptional = !shouldRequired.value;
-  if (!isOptional) {
-    const unwrappedRules = (rules as any)?.unwrap?.();
-    if (unwrappedRules) {
-      rules = unwrappedRules;
-    }
-  }
-  return toTypedSchema(rules as ZodType);
+  return toFieldSchema(rules, shouldRequired.value);
 });
 
 const computedProps = computed(() => {
