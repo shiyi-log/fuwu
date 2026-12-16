@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from . import auth
 from .administration import administration_store
+from .deployments import deployment_targets, list_deployments, queue_deployment
 from .errors import ReleaseError
 from .rbac import RBAC
 from .release_service import ReleaseService
@@ -52,7 +53,7 @@ def requires_generated_request_id(path: str) -> bool:
     cannot echo attacker-controlled values in the response.
     """
 
-    return path in {
+    return path.startswith("/api/deployments/") or path in {
         "/api/auth/password-reset/code",
         "/api/auth/password-reset",
         "/api/settings/storage",
@@ -60,6 +61,7 @@ def requires_generated_request_id(path: str) -> bool:
         "/api/settings/github-authorization/check",
         "/api/release-storage/sync-latest",
         "/api/release-storage/stage-remote",
+        "/api/deployments",
         "/api/system-update",
     }
 
@@ -297,6 +299,32 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = service.rollback(body, actor=actor, request_id=request_id)
             else:
                 code, response = service.publish(body, actor=actor, request_id=request_id)
+        elif match := re.fullmatch(r"/api/deployments(?:/(targets|[0-9a-f]{32}))?", path):
+            endpoint = match[1]
+            category, action, route = "release", "deployments", "/api/deployments"
+            if endpoint == "targets":
+                action, route = "deployment_targets", "/api/deployments/targets"
+            elif endpoint:
+                action, route = "deployment", "/api/deployments/{jobId}"
+            rbac.require(authorization, "release.storage.read")
+            rbac.require(authorization, "release.storage.deploy")
+            if method == "POST" and not endpoint:
+                action = "deploy"
+                if not request_secure:
+                    raise ReleaseError("secure_transport_required", "secure connection is required", 400)
+                project_id = _allowed_project(rbac, authorization, body.get("project"))
+                channel = validate_channel(body.get("channel"))
+                code, response = 202, {"job": queue_deployment(service, body, actor=actor)}
+            elif method == "GET":
+                project_id = _allowed_project(rbac, authorization, query.get("project"))
+                if endpoint == "targets":
+                    code, response = 200, {"items": deployment_targets(service, project_id)}
+                elif endpoint:
+                    code, response = 200, {"job": list_deployments(service, project_id, endpoint)[0]}
+                else:
+                    code, response = 200, {"items": list_deployments(service, project_id)}
+            else:
+                raise ReleaseError("method_not_allowed", "method is not allowed", 405)
         elif path == "/api/logs" and method == "GET":
             category, action, route = "system", "logs", path
             rbac.require(authorization, "logs.read")

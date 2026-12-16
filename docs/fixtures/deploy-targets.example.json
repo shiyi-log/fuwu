@@ -1,0 +1,15 @@
+{
+  "targets": [
+    {
+      "id": "demo-lightsail",
+      "name": "演示站点 · Lightsail",
+      "project": "demo",
+      "channel": "stable",
+      "host": "demo.example.invalid",
+      "port": 22,
+      "user": "deploy",
+      "identityFile": "demo.pem",
+      "knownHostsFile": "known_hosts"
+    }
+  ]
+}

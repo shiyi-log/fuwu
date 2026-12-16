@@ -113,6 +113,38 @@ class ReleaseService:
             raise ReleaseError("object_not_found", "download object was not found", 404)
         return {"name": name, "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]}
 
+    def deployment_artifact(self, project: str, channel: str, version: str, name: str, *,
+                            verify_storage: bool = False) -> dict[str, Any]:
+        """按指定渠道的已发布记录定位单个制品，不读取或移动 latest 指针。"""
+        registered = self.repository.get_project(project)
+        if not registered or not registered["active"]:
+            raise ReleaseError("project_not_found", "project was not found", 404)
+        release = self.repository.get_release(project, validate_version(version), validate_channel(channel))
+        if not release or release["status"] != "published":
+            raise ReleaseError("release_not_found", "published release was not found", 404)
+        artifact = next((item for item in self.repository.list_artifacts(release["id"]) if item["name"] == name), None)
+        if not artifact or name in {"manifest.json", "SHA256SUMS"} or artifact["size"] <= 0:
+            raise ReleaseError("invalid_deploy_artifact", "deployment artifact is invalid", 422)
+        immutable, _, _ = self._keys(project, version, channel)
+        descriptor = {"key": f"{immutable}/{name}", "name": name, "size": artifact["size"], "sha256": artifact["sha256"]}
+        # 跨渠道推广可复用首发清单。渠道按发行记录确定，制品必须与清单及校验表同时匹配。
+        manifest = release["manifest"]
+        try:
+            checksums = manifest["checksums"]["entries"]
+            entries = [item for item in _asset_entries(manifest["assets"]) if item.get("name") == name]
+            valid = (
+                artifact["object_key"] == descriptor["key"] and checksums[name] == artifact["sha256"]
+                and len(entries) == 1 and all(entries[0].get(key) == value for key, value in descriptor.items())
+            )
+        except (KeyError, ReleaseError, TypeError):
+            valid = False
+        if not valid:
+            raise ReleaseError("storage_verification_failed", "release artifact verification failed", 502)
+        if verify_storage:
+            self._verified_manifest(release, registered)
+            self.verify_public_download_head(descriptor)
+        return descriptor
+
     def public_storage_download(self, key: str) -> tuple[dict[str, Any], bool]:
         """Resolve an anonymous object-storage key through published records.
 

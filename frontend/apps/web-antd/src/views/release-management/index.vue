@@ -95,6 +95,9 @@ const canPublish = computed(
 const canReadLatest = computed(
   () => Boolean(userId.value) && hasAccessByCodes(['release.storage.read']),
 );
+const canDeploy = computed(
+  () => canReadLatest.value && hasAccessByCodes(['release.storage.deploy']),
+);
 const canRollback = computed(
   () => hasAccessByCodes(['release.storage.rollback']) &&
     userStore.userInfo?.roles?.includes('superadmin'),
@@ -650,7 +653,15 @@ onScopeDispose(() => {
             <template v-else-if="column.key === 'size'"><div v-for="artifact in asRelease(record).artifacts" :key="artifact.key" class="text-xs">{{ artifact.name }}：{{ formatBytes(artifact.size) }}</div><span v-if="!asRelease(record).artifacts?.length">{{ formatBytes(record.size) }}</span></template>
             <template v-else-if="column.key === 'head_status'"><Tag :color="statusColor(record.head_status)">{{ record.head_status || (objectHeadLoading ? '检查中' : '未检查') }}</Tag></template>
             <template v-else-if="column.key === 'published_at'">{{ formatDate(record.published_at) }}</template>
-            <template v-else-if="column.key === 'actions'"><Button v-if="canRollback" danger size="small" @click="showRollbackModal(asRelease(record))">回滚到此版本</Button></template>
+            <template v-else-if="column.key === 'actions'">
+              <Space>
+                <RouterLink
+                  v-if="canDeploy && record.status === 'published'"
+                  :to="{ name: 'Deployments', query: { project: selectedProject, channel: record.channel, version: record.version } }"
+                >部署到服务器</RouterLink>
+                <Button v-if="canRollback" danger size="small" @click="showRollbackModal(asRelease(record))">回滚到此版本</Button>
+              </Space>
+            </template>
           </template>
         </Table>
       </Card>

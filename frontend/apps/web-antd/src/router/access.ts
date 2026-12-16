@@ -43,6 +43,7 @@ async function generateAccess(options: GenerateMenuAndRoutesOptions) {
   const root = options.router.getRoutes().find((route) => route.name === 'Root');
   if (root) root.children.length = 0;
   const routes = options.routes.filter((route) =>
+    (route.name !== 'Deployments' || (codes.includes('release.storage.read') && codes.includes('release.storage.deploy'))) &&
     (route.name !== 'Users' || codes.includes('users.manage')) &&
     (route.name !== 'SystemUpdate' || codes.includes('fuwu.update.manage')) &&
     (route.name !== 'RuntimeStatus' || codes.includes('settings.manage')),

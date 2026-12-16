@@ -104,6 +104,22 @@ class ManagementApiTests(unittest.TestCase):
             self.assertEqual(self.call("POST", "/api/system-update", token=admin_token)[0], 405)
         check.assert_called_once()
 
+    def test_deployment_permission_is_limited_to_the_accounts_projects(self):
+        token = self.login("reader", "Strong-Reader-Password-2026")
+        path = "/api/deployments"
+        self.assertEqual(self.call("GET", path, token=token, query={"project": "alpha"})[0], 403)
+        self.accounts.update_user(self.admin["id"], self.reader["id"], {"permissions": ["release.storage.deploy"]})
+        self.assertEqual(self.call("GET", path, token=token, query={"project": "alpha"})[0], 401)
+        token = self.login("reader", "Strong-Reader-Password-2026")
+        self.assertEqual(self.call("GET", path, token=token, query={"project": "alpha"}), (200, {"items": []}))
+        for suffix in ("", "/targets", "/" + "e" * 32):
+            self.assertEqual(self.call("GET", path + suffix, token=token, query={"project": "beta"})[0], 403)
+        with patch("fuwu_service.api.queue_deployment") as queue:
+            status, _ = self.call("POST", path, token=token, body={"project": "beta", "channel": "stable"},
+                                  request_secure=True)
+            self.assertEqual(status, 403)
+            queue.assert_not_called()
+
     def test_system_update_post_requires_https_but_empty_legacy_probe_stays_405(self):
         admin_token = self.login()
         self.assertEqual(self.call("POST", "/api/system-update", token=admin_token)[0], 405)

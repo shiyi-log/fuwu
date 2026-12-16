@@ -13,6 +13,7 @@ const resetTarget = ref<AccountRecord>(); const resetOpen = ref(false); const re
 const model = reactive({ username: '', displayName: '', password: '', active: true, roles: ['viewer'], permissions: [] as string[], project_ids: [] as string[], allProjects: false });
 const permissions = [
   { value: 'release.storage.read', label: '发行读取' }, { value: 'release.storage.publish', label: '发行发布' },
+  { value: 'release.storage.deploy', label: '服务器部署（需同时拥有发行读取权限）' },
   { value: 'release.storage.rollback', label: '发行回滚' }, { value: 'projects.manage', label: '项目管理' },
   { value: 'users.manage', label: '账号管理' }, { value: 'logs.read', label: '运营日志读取' }, { value: 'settings.manage', label: '系统设置管理' },
 ];
