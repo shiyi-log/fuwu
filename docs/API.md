@@ -139,7 +139,7 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 `GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，将对象存储 HEAD 返回的大小和摘要与发行记录中的预期值比对，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
 
-发行列表额外支持 `verifyObjects=false`，仅查询元数据并省略 `objectHeadStatus`。默认值为 `true`，其他值返回 `422 invalid_verify_objects`。部署任务独立读取并验证选定制品。
+部署任务独立读取并验证选定制品。
 
 `GET /api/release-storage/status` 支持 `project` 和 `channel` 查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 
