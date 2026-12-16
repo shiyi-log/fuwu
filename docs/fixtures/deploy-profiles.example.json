@@ -1,0 +1,14 @@
+{
+  "profiles": [
+    {
+      "id": "demo-ssh",
+      "name": "演示站点 SSH",
+      "project": "demo",
+      "channel": "stable",
+      "port": 22,
+      "user": "deploy",
+      "identityFile": "demo.pem",
+      "knownHostsFile": "known_hosts"
+    }
+  ]
+}

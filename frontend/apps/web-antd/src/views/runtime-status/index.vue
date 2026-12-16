@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RuntimeStatus } from '#/api/platform';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
 import { Activity, CircleAlert, CircleCheckBig, CircleX, RotateCw } from '@vben/icons';
@@ -14,6 +14,7 @@ const canView = computed(() => hasAccessByCodes(['settings.manage']));
 const loading = ref(false);
 const error = ref('');
 const result = ref<RuntimeStatus>();
+let permissionVersion = 0;
 
 const overallLabel = computed(() => ({
   healthy: '运行正常',
@@ -39,24 +40,35 @@ function componentClass(status: string) {
 
 async function refresh() {
   if (!canView.value || loading.value) return;
+  const version = permissionVersion;
   loading.value = true;
   error.value = '';
   try {
-    result.value = await getRuntimeStatusApi();
+    const status = await getRuntimeStatusApi();
+    if (version === permissionVersion) result.value = status;
   } catch {
+    if (version !== permissionVersion) return;
+    result.value = undefined;
     error.value = '运行状态读取失败，请确认服务可用和当前账号权限。';
   } finally {
-    loading.value = false;
+    if (version === permissionVersion) loading.value = false;
   }
 }
 
-onMounted(refresh);
+watch(canView, (allowed) => {
+  // 撤权后清除旧结果，重新授权时忽略先前尚未返回的请求。
+  permissionVersion += 1;
+  loading.value = false;
+  error.value = '';
+  result.value = undefined;
+  if (allowed) void refresh();
+}, { immediate: true, flush: 'sync' });
 </script>
 
 <template>
   <Page title="运行状态" description="查看 Fuwu 服务、数据库和对象存储的实时检查结果">
     <div class="runtime-status">
-      <div class="runtime-status__toolbar">
+      <div v-if="canView" class="runtime-status__toolbar">
         <div class="runtime-status__checked">
           最近检查 <time>{{ formatDate(result?.checkedAt) }}</time>
         </div>
@@ -86,7 +98,7 @@ onMounted(refresh);
         {{ loading ? '正在检查运行状态' : '尚未获取运行状态' }}
       </section>
 
-      <section v-if="result" class="runtime-status__components" aria-label="组件状态">
+      <section v-if="canView && result" class="runtime-status__components" aria-label="组件状态">
         <article class="runtime-status__component">
           <div class="runtime-status__component-heading">
             <h2>Fuwu 服务</h2>
@@ -130,7 +142,7 @@ onMounted(refresh);
         </article>
       </section>
 
-      <div v-if="result?.status === 'unavailable'" class="runtime-status__note" role="status">
+      <div v-if="canView && result?.status === 'unavailable'" class="runtime-status__note" role="status">
         <CircleAlert :size="16" />
         <span>有组件未通过检查，请核对部署配置和服务端日志。</span>
       </div>

@@ -20,6 +20,7 @@ const route = useRoute();
 const router = useRouter();
 const user = useUserStore();
 const { hasAccessByCodes } = useAccess();
+const canManageAws = computed(() => hasAccessByCodes(['aws.accounts.manage']));
 const account = computed(() =>
   hasAccessByCodes(['release.storage.read']) && hasAccessByCodes(['release.storage.deploy'])
     ? user.userInfo?.userId
@@ -46,9 +47,16 @@ const projectKey = computed(() => `fuwu-deploy-project:${account.value}`);
 const preselectedVersion = computed(() =>
   typeof route.query.version === 'string' ? route.query.version : '',
 );
+const preselectedTarget = computed(() => {
+  const { channel, targetId } = route.query;
+  return requestedProject.value === project.value &&
+    (channel === 'stable' || channel === 'beta') && typeof targetId === 'string'
+    ? targetId
+    : '';
+});
 
-watch([account, reload], async ([id], _, onCleanup) => {
-  projects.value = [];
+watch([account, reload], async ([id], [previousId], onCleanup) => {
+  if (id !== previousId) projects.value = [];
   failed.value = false;
   if (!id) return;
   let current = true;
@@ -63,7 +71,10 @@ watch([account, reload], async ([id], _, onCleanup) => {
     const result = await listProjectsApi();
     if (current) projects.value = result.filter((item) => item.active);
   } catch {
-    if (current) failed.value = true;
+    if (current) {
+      projects.value = [];
+      failed.value = true;
+    }
   } finally {
     if (current) loading.value = false;
   }
@@ -104,19 +115,29 @@ function selectProject(id: unknown) {
               @update:value="selectProject"
             />
             <Button :loading="loading" @click="reload++">刷新项目</Button>
+            <Button
+              v-if="canManageAws"
+              class="sm:ml-auto"
+              title="在 AWS 账号中选择区域和 Lightsail 实例"
+              @click="router.push({ name: 'AwsAccounts' })"
+            >从 Lightsail 导入目标</Button>
           </div>
           <Alert v-if="failed" class="mt-4" type="error" show-icon message="项目读取失败，请刷新项目重试。" />
           <Alert v-else-if="!loading && !project" class="mt-4" type="warning" show-icon
             :message="projects.length ? '指定项目不可用，请选择其他项目。' : '当前账号没有可部署的启用项目。'" />
+          <Alert v-else-if="!loading && 'targetId' in route.query && !preselectedTarget"
+            class="mt-4" type="warning" show-icon message="部署链接缺少有效的项目、渠道或目标，请重新选择。" />
         </Card>
         <template v-if="project">
           <DeploymentForm
-            :key="JSON.stringify([account, project, route.query.channel, preselectedVersion])"
+            :key="JSON.stringify([account, project, route.query.channel, preselectedVersion, preselectedTarget])"
             :project="project"
             :initial-channel="route.query.channel === 'beta' ? 'beta' : 'stable'"
             :initial-version="preselectedVersion"
+            :initial-target-id="preselectedTarget"
+            :can-manage-aws="canManageAws"
             :active-targets="history.activeTargets.value"
-            :history-ready="!history.failed.value && !history.loading.value"
+            :history-ready="!loading && !history.failed.value && !history.loading.value"
             @submitted="history.track"
             @uncertain="history.refresh"
           />

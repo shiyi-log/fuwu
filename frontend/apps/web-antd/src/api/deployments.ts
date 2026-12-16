@@ -5,6 +5,7 @@ export interface DeploymentTarget {
   name: string;
   project: string;
   channel: string;
+  source?: 'lightsail';
 }
 
 export interface DeploymentRequest {
@@ -41,15 +42,27 @@ function validJob(job: DeploymentJob, project: string) {
   );
 }
 
-export async function getDeploymentTargetsApi(project: string): Promise<DeploymentTarget[]> {
-  const data = await requestClient.get<{ items: DeploymentTarget[] }>('/deployments/targets', {
-    params: { project },
-    responseReturn: 'body',
-  });
-  if (!Array.isArray(data?.items) || data.items.some((target) => target?.project !== project)) {
+export async function getDeploymentTargetsApi(project: string) {
+  const data = await requestClient.get<{ items: DeploymentTarget[]; unavailable?: DeploymentTarget[] }>(
+    '/deployments/targets', { timeout: 25_000, params: { project }, responseReturn: 'body' },
+  );
+  const { items, unavailable = [] } = data ?? {};
+  if (!Array.isArray(items) || !Array.isArray(unavailable) ||
+    items.some((target) => target?.project !== project) ||
+    unavailable.some((target) => target?.project !== project || target.source !== 'lightsail')) {
     throw new Error('deployment_targets_invalid');
   }
-  return data.items;
+  const ids = new Set([...items, ...unavailable].map((target) => target.id));
+  if (ids.size !== items.length + unavailable.length) throw new Error('deployment_targets_invalid');
+  return { items, unavailable };
+}
+
+export async function removeDeploymentTargetApi(project: string, targetId: string) {
+  const data = await requestClient.delete<{ deleted: true }>(
+    `/deployments/targets/${encodeURIComponent(targetId)}`,
+    { params: { project }, responseReturn: 'body' },
+  );
+  if (data?.deleted !== true) throw new Error('deployment_target_removal_unconfirmed');
 }
 
 export async function getDeploymentsApi(project: string): Promise<DeploymentJob[]> {

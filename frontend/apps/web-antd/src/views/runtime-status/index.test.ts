@@ -100,4 +100,60 @@ describe('runtime status page', () => {
     expect(host.textContent).toContain('运行状态读取失败');
     expect(host.textContent).not.toContain('sensitive provider response');
   });
+
+  it('刷新失败后清除旧状态，允许再次刷新', async () => {
+    await mount();
+    api.getRuntimeStatusApi.mockRejectedValueOnce(new Error('请求失败'));
+    host.querySelector('button')!.click();
+    await flush();
+    expect(host.textContent).toContain('运行状态读取失败');
+    expect(host.textContent).not.toContain('运行正常');
+    expect(host.textContent).not.toContain('releases');
+    host.querySelector('button')!.click();
+    await flush();
+    expect(host.textContent).toContain('运行正常');
+    expect(host.textContent).not.toContain('运行状态读取失败');
+  });
+
+  it('撤权后清除组件数据，恢复权限也不接受上次请求的迟到结果', async () => {
+    await mount();
+    let resolvePrevious!: (result: unknown) => void;
+    api.getRuntimeStatusApi.mockReturnValueOnce(new Promise((resolve) => {
+      resolvePrevious = resolve;
+    }));
+    host.querySelector('button')!.click();
+    permissions.value = [];
+    await flush();
+    expect(host.textContent).toContain('当前账号没有运行状态查看权限');
+    expect(host.textContent).not.toContain('releases');
+    expect(host.querySelector('button')).toBeNull();
+
+    permissions.value = ['settings.manage'];
+    await flush();
+    resolvePrevious({
+      ...healthyStatus,
+      components: {
+        ...healthyStatus.components,
+        objectStorage: { ...healthyStatus.components.objectStorage, bucket: 'old-bucket' },
+      },
+    });
+    await flush();
+    expect(host.textContent).toContain('releases');
+    expect(host.textContent).not.toContain('old-bucket');
+  });
+
+  it('组件无法访问时显示异常状态和排查提示', async () => {
+    api.getRuntimeStatusApi.mockResolvedValueOnce({
+      ...healthyStatus,
+      status: 'unavailable',
+      components: {
+        ...healthyStatus.components,
+        database: { ...healthyStatus.components.database, status: 'unavailable' },
+      },
+    });
+    await mount();
+    expect(host.textContent).toContain('存在异常');
+    expect(host.textContent).toContain('不可用');
+    expect(host.textContent).toContain('有组件未通过检查');
+  });
 });

@@ -94,6 +94,10 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
         // Authentication handling already redirects or refreshes the session.
         return;
       }
+      // AWS 页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
+      const url = error?.config?.url ?? '';
+      if (/^\/aws-accounts(?:\/|$)/.test(url) ||
+        url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
       if (
         status === 409 &&
         (error?.response?.data?.code === 'release_conflict' ||

@@ -58,7 +58,15 @@ vi.mock('ant-design-vue', async () => {
       ]) : null,
     }),
     Progress: defineComponent({ props: ['percent'], setup: (props) => () => h('progress', { value: props.percent, max: 100 }) }), Select: Object.assign(select, { Option: option }), Space: container, Spin: container, Tag: container,
-    Table: defineComponent({ props: ['dataSource'], setup: (props) => () => h('pre', JSON.stringify(props.dataSource)) }), message: messages,
+    Table: defineComponent({
+      props: ['columns', 'dataSource'],
+      setup: (props, { slots }) => () => h('div', [
+        h('pre', JSON.stringify(props.dataSource)),
+        ...(props.columns.some((column: { key: string }) => column.key === 'actions')
+          ? props.dataSource.map((record: unknown) => slots.bodyCell?.({ column: { key: 'actions' }, record }))
+          : []),
+      ]),
+    }), message: messages,
   };
 });
 import ReleasePage from './index.vue';
@@ -79,7 +87,12 @@ let app: App | undefined;
 let host: HTMLDivElement;
 async function mount() {
   host = document.createElement('div'); document.body.append(host);
-  app = createApp(ReleasePage); app.mount(host); await flush();
+  app = createApp(ReleasePage);
+  app.component('RouterLink', defineComponent({
+    props: ['to'],
+    setup: (props, { slots }) => () => h('a', { 'data-to': JSON.stringify(props.to) }, slots.default?.()),
+  }));
+  app.mount(host); await flush();
 }
 function button(text: string) {
   const found = [...host.querySelectorAll('button')].find((element) => element.textContent?.trim() === text);
@@ -121,6 +134,24 @@ async function sync() {
 }
 
 describe('发行页面查询和手动同步', () => {
+  it('部署入口需要读取和部署权限，只携带已发布的项目、渠道、版本', async () => {
+    const release = { project_id: 'heyue', version: '1.0.15', channel: 'stable', status: 'published' };
+    api.getReleaseListApi.mockResolvedValue([release, { ...release, status: 'draft', version: '1.0.16' }]);
+    await mount();
+    expect(host.textContent).not.toContain('部署到服务器');
+    permissions.value = ['release.storage.read', 'release.storage.deploy'];
+    await flush();
+    const links = host.querySelectorAll('a[data-to]');
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe('部署到服务器');
+    expect(JSON.parse(links[0]!.getAttribute('data-to')!)).toEqual({
+      name: 'Deployments', query: { project: 'heyue', channel: 'stable', version: '1.0.15' },
+    });
+    permissions.value = ['release.storage.deploy'];
+    await flush();
+    expect(host.textContent).not.toContain('部署到服务器');
+  });
+
   it('进入页面、刷新、切换频道和项目、等待十分钟都只发起查询', async () => {
     await mount();
     expect(api.getLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue');
@@ -166,6 +197,7 @@ describe('发行页面查询和手动同步', () => {
     api.getReleaseSyncJobApi.mockResolvedValue(completedJob(status));
     api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.15', channel: 'stable', latest: true }]);
     await mount();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
     await sync();
     expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable');
     await vi.advanceTimersByTimeAsync(2000);
@@ -271,6 +303,32 @@ describe('发行页面查询和手动同步', () => {
     await flush();
     expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable', false);
     expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+  });
+
+  it('提交时遇到内容冲突不提示成功，也不会重复提交', async () => {
+    api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' });
+    await mount();
+    await sync();
+    expect(host.textContent).toContain('同一版本在 Fuwu 中存在不同内容，同步已停止');
+    expect(messages.success).not.toHaveBeenCalled();
+    expect(api.publishReleaseApi).not.toHaveBeenCalled();
+    expect(api.stageRemoteReleaseApi).not.toHaveBeenCalled();
+    expect(api.getReleaseSyncJobApi).not.toHaveBeenCalled();
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledOnce();
+  });
+
+  it('提交超时后用户再次确认同步，按已发布结果更新列表', async () => {
+    api.syncLatestGitHubReleaseApi.mockRejectedValueOnce({ status: 504 });
+    await mount();
+    await sync();
+    expect(host.textContent).toContain('可刷新页面查看发布状态');
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledOnce();
+    api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.14', channel: 'stable', latest: true }]);
+    api.syncLatestGitHubReleaseApi.mockResolvedValueOnce(completedJob());
+    await sync();
+    expect(host.textContent).toContain('Fuwu 已包含 GitHub 最新正式版 v1.0.14');
+    expect(host.querySelector('pre')?.textContent).toContain('1.0.14');
+    expect(api.getReleaseListApi).toHaveBeenCalledTimes(2);
   });
 
   it('失败任务显示具体冲突，停止轮询和提交', async () => {

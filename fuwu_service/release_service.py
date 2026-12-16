@@ -129,6 +129,7 @@ class ReleaseService:
         descriptor = {"key": f"{immutable}/{name}", "name": name, "size": artifact["size"], "sha256": artifact["sha256"]}
         # 跨渠道推广可复用首发清单。渠道按发行记录确定，制品必须与清单及校验表同时匹配。
         manifest = release["manifest"]
+        self._verify_manifest_binding(release, registered)
         try:
             checksums = manifest["checksums"]["entries"]
             entries = [item for item in _asset_entries(manifest["assets"]) if item.get("name") == name]
@@ -229,9 +230,8 @@ class ReleaseService:
     def _head_matches(head: Mapping[str, Any] | None, digest: str, size: int) -> bool:
         return bool(head and head.get("sha256") == digest and head.get("size") == size)
 
-    def _verified_manifest(self, release: Mapping[str, Any], registered: Mapping[str, Any], *,
-                           verify_artifacts: bool = False) -> bytes:
-        """对照登记信息、发行记录和存储原文，确保读取和回滚使用同一份清单。"""
+    def _verify_manifest_binding(self, release: Mapping[str, Any], registered: Mapping[str, Any]) -> None:
+        """提交部署任务前检查本地记录，后台执行时再核验存储原文。"""
         manifest = release["manifest"]
         project = registered["id"]
         try:
@@ -257,6 +257,13 @@ class ReleaseService:
             valid = False
         if not valid:
             raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
+
+    def _verified_manifest(self, release: Mapping[str, Any], registered: Mapping[str, Any], *,
+                           verify_artifacts: bool = False) -> bytes:
+        """对照登记信息、发行记录和存储原文，确保读取和回滚使用同一份清单。"""
+        self._verify_manifest_binding(release, registered)
+        key = release["manifest_key"]
+        manifest = release["manifest"]
         expected = json_bytes(manifest)
         if verify_artifacts:
             verified = self._release_objects_verified(release)

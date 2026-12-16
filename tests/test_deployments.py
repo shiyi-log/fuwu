@@ -33,6 +33,7 @@ class DeploymentTests(unittest.TestCase):
                                    self.root / "identity", self.root / "known_hosts")
         targets = [self.target, replace(self.target, project="other", id="other-test")]
         self.targets = self.enterContext(patch.object(deployments, "load_targets", return_value=targets))
+        self.enterContext(patch.object(deployments, "login_ready", return_value=True))
         self.send = self.enterContext(patch.object(deployments, "send_artifact"))
         permissions = ["release.storage.read", "release.storage.deploy"]
         self.rbac = RBAC({"staff": permissions, "operator": permissions, "reader": permissions[:1],
@@ -105,6 +106,7 @@ class DeploymentTests(unittest.TestCase):
             ({"artifact": "manifest.json"}, 422), ({"artifact": "missing.tgz"}, 422),
             ({"version": "v1.2.3"}, 422), ({"version": "2.0.0"}, 404), ({"targetId": "other-test"}, 409),
             ({"channel": "beta"}, 409), ({"channel": "other"}, 422),
+            ({"channel": []}, 422), ({"channel": {}}, 422),
         ):
             with self.subTest(fields=fields):
                 self.assertEqual(self.call(body={**self.body, **fields})[0], expected)
@@ -202,6 +204,22 @@ class DeploymentTests(unittest.TestCase):
         status, data = self.call()
         self.assertEqual((status, data["code"]), (502, "storage_verification_failed"))
         self.send.assert_not_called()
+
+    def test_metadata_selection_skips_storage_without_skipping_deployment_checks(self):
+        def releases(option):
+            return handle_api(
+                self.service, self.rbac, method="GET", path="/api/releases", authorization="Bearer staff",
+                query={"project": "demo", **option}, body={}, request_id="selection",
+            )
+
+        with patch.object(self.service.store, "head_object", wraps=self.service.store.head_object) as head:
+            self.assertNotIn("objectHeadStatus", releases({"verifyObjects": "false"})[1]["items"][0])
+            self.assertEqual(releases({"verifyObjects": "invalid"})[0], 422)
+            head.assert_not_called()
+            self.assertEqual(releases({})[1]["items"][0]["objectHeadStatus"], "verified")
+            head.reset_mock()
+            self.assertEqual(self.completed(self.queue())["status"], "succeeded")
+            self.assertGreaterEqual(head.call_count, 2)
 
     def test_verifies_manifest_and_immutable_key(self):
         key = "releases/demo/v1.2.3/manifest.json"

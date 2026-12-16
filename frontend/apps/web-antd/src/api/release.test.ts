@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   getLatestGitHubReleaseApi,
+  getReleaseListApi,
   getReleaseSyncJobApi,
   getStageRemoteTimeoutMs,
   stageLatestReleaseApi,
@@ -11,6 +12,24 @@ import {
   type StageRemoteReleasePayload,
 } from './release';
 import { requestClient } from './request';
+
+describe('发行列表的对象校验', () => {
+  it('发行页默认校验对象，部署选择器可单独跳过校验', async () => {
+    const get = vi.spyOn(requestClient, 'get').mockResolvedValue({ items: [] });
+    try {
+      await getReleaseListApi('demo', 'stable');
+      await getReleaseListApi('demo', 'beta', false);
+      expect(get).toHaveBeenNthCalledWith(1, '/releases', {
+        params: { project: 'demo', channel: 'stable' }, responseReturn: 'body',
+      });
+      expect(get).toHaveBeenNthCalledWith(2, '/releases', {
+        params: { project: 'demo', channel: 'beta', verifyObjects: 'false' }, responseReturn: 'body',
+      });
+    } finally {
+      get.mockRestore();
+    }
+  });
+});
 
 describe('getLatestGitHubReleaseApi', () => {
   beforeEach(() => {

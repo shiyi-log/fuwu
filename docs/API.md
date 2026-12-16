@@ -6,7 +6,7 @@
 
 - 除健康检查、登录和邮件验证码找回密码接口外，管理接口需要 `Authorization: Bearer <会话>`。
 - JSON 请求体必须为对象，最大 65,536 字节。响应设置 `Cache-Control: no-store`。
-- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`；未提供时由服务生成。对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口始终由服务生成 request ID，避免凭据或调用方提供的重复标识进入敏感操作的审计和幂等范围。
+- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`，未提供时由服务生成。AWS 账号、Lightsail、服务器部署、对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口均由服务生成日志请求 ID。创建服务器和提交部署时，请求体中的 `requestId` 单独用于防止重复执行。
 - request ID 长度为 1 至 128 个 ASCII 字母、数字、点、下划线或连字符，且首字符为字母或数字；不符合格式时服务会生成新值。
 - 集合接口一般返回 `{"items":[...]}`。登录接口返回 `{"code":0,"data":...}`；其他成功接口返回 JSON 对象。
 - 错误响应使用固定错误码和消息，不回显密码、令牌、存储密钥、未知字段值或本机路径。
@@ -23,6 +23,7 @@
 | --- | --- |
 | `release.storage.read` | 查询发行、存储状态和发行审计 |
 | `release.storage.publish` | 发布受保护的 staging/job 作业 |
+| `aws.accounts.manage` | AWS 全局账号管理、身份验证及按区域查看 Lightsail 实例。与发行读取和服务器部署权限组合可创建计费实例、导入和移除部署目标 |
 | `release.storage.deploy` | 手动部署及查询部署目标和任务，需同时拥有 `release.storage.read` |
 | `release.storage.rollback` | 回滚渠道指针；同时要求超级管理员和二次确认 |
 | `projects.manage` | 登记和更新项目元数据 |
@@ -57,6 +58,15 @@
 | `GET`、`POST`、`DELETE` | `/api/settings/github-authorization` | `settings.manage`；写入需安全连接 | 200 |
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
+| `GET`、`POST` | `/api/aws-accounts` | AWS 账号管理及安全连接 | 200、201 |
+| `PATCH`、`DELETE` | `/api/aws-accounts/{id}` | AWS 账号管理及安全连接 | 200 |
+| `POST` | `/api/aws-accounts/{id}/verify` | AWS 账号管理及安全连接 | 200 |
+| `GET` | `/api/aws-accounts/{id}/instances?region={region}` | AWS 账号管理及安全连接 | 200 |
+| `GET` | `/api/aws-accounts/{id}/lightsail/options?region={region}` | AWS 账号管理、发行读取、服务器部署及安全连接 | 200 |
+| `POST` | `/api/aws-accounts/{id}/lightsail/servers` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 202 |
+| `GET` | `/api/deployments/profiles?project={id}&channel={channel}` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 200 |
+| `POST` | `/api/deployments/targets/lightsail` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 201 新增、200 复用 |
+| `DELETE` | `/api/deployments/targets/{targetId}?project={id}` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 200 |
 | `GET` | `/api/deployments/targets?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
 | `POST` | `/api/deployments` | 发行读取、服务器部署、项目范围及安全连接 | 202 |
 | `GET` | `/api/deployments?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
@@ -129,7 +139,9 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 `GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，将对象存储 HEAD 返回的大小和摘要与发行记录中的预期值比对，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
 
-`GET /api/release-storage/status` 支持相同查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
+发行列表额外支持 `verifyObjects=false`，仅查询元数据并省略 `objectHeadStatus`。默认值为 `true`，其他值返回 `422 invalid_verify_objects`。部署任务独立读取并验证选定制品。
+
+`GET /api/release-storage/status` 支持 `project` 和 `channel` 查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 
 `GET /api/runtime-status` 返回应用版本、只读 SQLite 查询延迟和对象存储连通性，不暴露主机指标、路径、数据库内容或凭据。SQLite 探测使用独立只读连接和 100 毫秒锁等待；对象存储检查使用最多 3 秒的只读 bucket HEAD。未配置对象存储时状态为 `not_configured`，整体状态为 `degraded`，内存存储不会被描述为持久化外部存储。接口需要 `settings.manage`。成功的运行状态探测不写操作日志，避免占用 SQLite 写锁。
 
@@ -222,7 +234,34 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 ## 手动部署到服务器
 
-目标和接收器的配置见[服务器部署指南](SSH_DEPLOYMENT.md)。查询目标返回 `items`，每项仅包含 `id`、`name`、`project`、`channel`。客户端从 `/api/releases?project=demo&channel=stable&verifyObjects=false` 选择已发布版本和非空制品。服务端独立校验版本、制品和目标的绑定。
+### 导入和移除 Lightsail 目标
+
+以下三个接口均要求 `aws.accounts.manage`、`release.storage.read`、`release.storage.deploy`、项目授权和安全连接。目标和接收器的配置见[服务器部署指南](SSH_DEPLOYMENT.md)。
+
+1. 从 `GET /api/aws-accounts/{id}/instances?region={region}` 获取实例。由 Fuwu 创建且 `managed=true` 的实例需等待 `loginReady=true`，沿用返回的项目和渠道，使用 `profileId="managed"`。
+2. 对已有主机，请先调用 `GET /api/deployments/profiles?project=demo&channel=stable`。响应 `items` 中的每项仅含 `id` 和 `name`，从中选取对应的 SSH 配置 ID。此步骤只读取匹配的服务端配置，导入时才验证 SSH 登录。
+3. 调用 `POST /api/deployments/targets/lightsail`，仅提交以下六个字符串字段。`accountKey` 取自 Fuwu 账号记录的 `id`，请勿填写 AWS 的 12 位 `accountId`。`instanceRef` 使用当前区域实例列表返回的非空值。
+
+```json
+{
+  "project": "demo",
+  "channel": "stable",
+  "accountKey": "0123456789abcdef0123456789abcdef",
+  "region": "ap-southeast-1",
+  "instanceRef": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "profileId": "demo-ssh"
+}
+```
+
+服务端从 AWS 重新查验实例并验证 SSH 登录，不接收客户端指定的主机地址、密钥或命令。成功返回 `target` 和布尔值 `created`。首次导入为 201，重复导入相同绑定为 200 并返回原目标。使用 `target.id` 作为后续部署的 `targetId`。导入本身不会提交部署。
+
+实例身份、状态或地址变化返回 `409 lightsail_instance_changed`，SSH 配置失效或登录失败返回 `409 deploy_profile_unavailable` 或 `409 deploy_login_failed`。同一项目、渠道内的实例或主机地址存在不同绑定时返回 `409 deploy_target_conflict`，配置文件无效返回 `503 invalid_deploy_config`。
+
+`DELETE /api/deployments/targets/{targetId}?project=demo` 使用空请求体，只允许移除已导入的目标。成功返回 `{"deleted":true}`，保留历史、凭据和云实例。不存在的导入目标返回 404，有活动任务时返回 `409 deploy_target_busy`。此接口不会停止 AWS 计费。
+
+### 选择目标和提交部署
+
+`GET /api/deployments/targets?project=demo` 的 `items` 仅列出当前能通过 SSH 登录的目标，每项包含 `id`、`name`、`project`、`channel`，导入项另有 `source="lightsail"`。有登录或配置失效的导入目标时，响应另含 `unavailable` 数组，供管理员核对或移除。客户端从 `/api/releases?project=demo&channel=stable&verifyObjects=false` 选择已发布版本和非空制品。服务端独立校验版本、制品和目标的绑定。遇到 AWS 复核失败或实例已变更时，发送前会停止任务。
 
 `POST /api/deployments` 只接受以下六个字段。提交要求 HTTPS 或本机直连。
 
@@ -267,3 +306,40 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 | 503 | `pointer_reconciliation_required`、`credential_storage_unavailable` | 指针需人工核对或凭据安全存储不可用 |
 
 其他领域错误仍使用固定错误码和安全消息，不包含存储凭据、私有路径或未知输入值。
+
+## AWS 账号
+
+所有接口均要求全局权限 `aws.accounts.manage` 和安全传输。生产使用 HTTPS，开发允许无代理头的直接本机请求。请求 ID 由服务端生成。只在新增或轮换时提交凭据。参见[账号与区域指南](AWS_ACCOUNTS.md)。
+
+| 方法 | 路径 | 参数与结果 |
+| --- | --- | --- |
+| GET | `/api/aws-accounts` | 返回 `items` 和 `regions` |
+| POST | `/api/aws-accounts` | 提交 `name`、`region`、`accessKeyId`、`secretAccessKey` 和可选的 `sessionToken`。STS 核验成功后返回 201 |
+| PATCH | `/api/aws-accounts/{id}` | 提交名称和区域，省略所有凭据字段时保留原凭据，成组提交时替换。验证成功返回 200 |
+| POST | `/api/aws-accounts/{id}/verify` | 空对象，重新验证并返回账号 |
+| DELETE | `/api/aws-accounts/{id}` | 移除本地配置，返回 `{"deleted":true}` |
+| GET | `/api/aws-accounts/{id}/instances?region=ap-northeast-1` | 查询指定账号和区域，返回 `items` |
+
+公开账号字段为 `id`、`name`、`region`、`accountId`、`arn`、`verifiedAt`、`updatedAt`、`temporary`。路径使用 Fuwu 生成的 32 位十六进制 ID。账号不存在返回 404，名称冲突、并发变更或轮换到其他账号返回 409，区域及凭据校验失败返回 422，存储异常返回 503。
+
+### 查询实例和创建服务器
+
+实例字段有 `name`、`state`、`publicIpAddress`、`privateIpAddress`、`availabilityZone`、`blueprintName`、`bundleId` 和 `instanceRef`。运行中、具备公网 IPv4 且可识别的 Linux 实例可获得绑定实例身份、名称和地址的 64 位十六进制 `instanceRef`。该字段为空时不可导入。根据权限和绑定情况，响应还可包含 `managed`、`project`、`channel`、`loginReady`。仅 `loginReady=true` 表示本次 SSH 登录验证通过。云端状态为 `running` 时仍需等待服务器初始化和登录验证。
+
+创建选项和创建请求还要求 `release.storage.read` 与 `release.storage.deploy` 权限。创建仅限授权的已启用项目。所需 IAM 权限、主机公钥核对和私钥备份见 [AWS 账号与 Lightsail 指南](AWS_ACCOUNTS.md)。
+
+- `GET /api/aws-accounts/{id}/lightsail/options?region={region}` 返回可用区字符串列表 `zones`、镜像列表 `blueprints`（`id`、`name`）和套餐列表 `bundles`（`id`、`name`、美元月费 `price`）。
+- `POST /api/aws-accounts/{id}/lightsail/servers` 只接受下表字段。确认月费后每次提交创建一台 Ubuntu 双栈实例，服务端会复核可用区、镜像、套餐及价格。
+
+| 字段 | 约束 |
+| --- | --- |
+| `region`、`zone` | 选定区域及该区域当前可用的可用区 |
+| `project`、`channel` | 项目 ID 及 `stable` 或 `beta` |
+| `name` | 2 至 63 位英文字母、数字或短横线，首尾须为字母或数字 |
+| `blueprint`、`bundle` | 查询选项返回的镜像 ID 和套餐 ID |
+| `price` | 确认时的套餐月费，JSON 数字 |
+| `requestId` | 每次新建使用独立的 32 位小写十六进制随机标识 |
+
+成功返回 202，例如 `{"name":"demo-web","region":"ap-southeast-1","status":"submitted"}`。提交成功后刷新实例列表，等待 `loginReady=true`。AWS 创建的实例会持续计费，导入、移除和部署均不负责销毁实例。
+
+同一 AWS 账号下，原操作人复用已确认提交的请求标识和相同参数，会得到原提交结果。遇到 `409 lightsail_create_uncertain` 或响应丢失，先在原账号、区域核对实例，切勿换标识重复创建。参数冲突返回 `409 lightsail_create_conflict`，选项或价格变更返回 `409 lightsail_options_changed`，请求字段错误返回 `422 lightsail_create_invalid`，受管凭据不可用返回 `503 lightsail_credentials_unavailable`。

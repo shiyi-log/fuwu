@@ -1,3 +1,4 @@
+export * from './aws-accounts';
 export * from './core';
 export * from './deployments';
 export * from './release';

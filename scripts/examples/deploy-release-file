@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+"""新建实例的项目脚本，按发行版本保存单个制品并切换目录，不解包或执行制品。"""
+
+import hashlib
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+
+# 初始化脚本把此文件安装为 /etc/fuwu-deploy/hooks/<项目 ID>，并固定允许的渠道。
+CHANNEL = "__FUWU_CHANNEL__"
+ROOT = Path("/srv/fuwu-releases") / Path(__file__).name / CHANNEL
+
+
+def checksum(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def deploy(source, version, channel, digest):
+    if (channel != CHANNEL or channel not in ("stable", "beta")
+            or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", source.name)
+            or source.name in ("SHA256SUMS", "manifest.json")
+            or not stat.S_ISREG(source.lstat().st_mode)):
+        return 1
+    release = ROOT / version
+    destination = release / source.name
+    current = ROOT / "current"
+    if ROOT.resolve(strict=True) != ROOT or (current.exists() and not current.is_symlink()):
+        return 1
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        candidate = Path(directory) / "artifact"
+        shutil.copyfile(source, candidate)
+        if checksum(candidate) != digest:
+            return 1
+        candidate.chmod(0o400)
+        release.mkdir(mode=0o700, exist_ok=True)
+        if not stat.S_ISDIR(release.lstat().st_mode):
+            return 1
+        # 同版本同名文件不可覆写，重复部署仅在原文件内容一致时允许重新切换。
+        try:
+            os.link(candidate, destination)
+        except FileExistsError:
+            if not stat.S_ISREG(destination.lstat().st_mode) or checksum(destination) != digest:
+                return 1
+        pointer = Path(directory) / "pointer"
+        pointer.symlink_to(version)
+        os.replace(pointer, current)
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(deploy(Path(sys.argv[1]), *sys.argv[2:]))

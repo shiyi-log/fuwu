@@ -48,6 +48,7 @@ class DeploymentRoundtripTests(unittest.TestCase):
         # 整个测试期间都替换发送模块的子进程入口，任何额外调用也不会连接真实主机。
         self.transport = self.enterContext(patch.object(ssh_deploy, "subprocess"))
         self.transport.TimeoutExpired = subprocess.TimeoutExpired
+        self.transport.run.return_value.returncode = 0
 
         self.target = {"id": "demo-1", "name": "演示站点", "project": "demo", "channel": "stable"}
         config.write_text(json.dumps({"targets": [{
