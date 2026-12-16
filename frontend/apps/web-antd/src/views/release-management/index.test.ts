@@ -305,6 +305,15 @@ describe('发行页面查询和手动同步', () => {
     expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('卡片提示缺少发行清单且不重复弹窗，手动同步为 %s', async (manual) => {
+    const check = manual ? api.syncLatestGitHubReleaseApi : api.getLatestGitHubReleaseApi;
+    check.mockRejectedValue({ status: 422, serverCode: 'remote_manifest_missing' });
+    await mount();
+    if (manual) await sync();
+    expect(host.textContent).toContain('Release 缺少 manifest.json。');
+    expect(messages.error).not.toHaveBeenCalled();
+  });
+
   it('提交时遇到内容冲突不提示成功，也不会重复提交', async () => {
     api.syncLatestGitHubReleaseApi.mockRejectedValue({ status: 409, serverCode: 'release_conflict' });
     await mount();
