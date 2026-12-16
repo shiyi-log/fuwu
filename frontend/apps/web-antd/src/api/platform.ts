@@ -78,6 +78,23 @@ export interface SystemSettings {
   version: string;
 }
 
+export interface RuntimeStatus {
+  status: 'healthy' | 'degraded' | 'unavailable';
+  checkedAt: string;
+  components: {
+    application: { status: 'healthy' | 'unavailable'; version: string };
+    database: { status: 'healthy' | 'unavailable'; latencyMs: number; releaseRepositoryLatencyMs: number };
+    objectStorage: {
+      status: 'healthy' | 'unavailable' | 'not_configured';
+      provider: string;
+      bucket: string | null;
+      region: string | null;
+      reachable: boolean | null;
+      connectivityCheckedAt: string | null;
+    };
+  };
+}
+
 export interface ObjectStorageSettings {
   bucket: string;
   region: string;
@@ -168,7 +185,18 @@ export function getSystemSettingsApi() {
   return requestClient.get<SystemSettings>('/settings', { responseReturn: 'body' });
 }
 
-export function updateSystemSettingsApi(data: Omit<SystemSettings, 'readOnly' | 'storage'>) {
+export function getRuntimeStatusApi() {
+  return requestClient.get<RuntimeStatus>('/runtime-status', { responseReturn: 'body' });
+}
+
+export type SystemSettingsUpdate = Pick<
+  SystemSettings,
+  'appName' | 'defaultChannel' | 'logRetentionDays' | 'timezone'
+>;
+
+export function updateSystemSettingsApi(settings: SystemSettingsUpdate) {
+  const { appName, defaultChannel, logRetentionDays, timezone } = settings;
+  const data = { appName, defaultChannel, logRetentionDays, timezone };
   return requestClient.request('/settings', { data, method: 'PATCH', responseReturn: 'body' });
 }
 

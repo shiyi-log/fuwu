@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 from functools import lru_cache
 
@@ -21,7 +20,7 @@ from fuwu_service.errors import ReleaseError
 from fuwu_service.rbac import RBAC
 from fuwu_service.release_service import ReleaseService
 from fuwu_service.repository import SQLiteRepository
-from fuwu_service.server import build_storage, request_identifier
+from fuwu_service.server import build_storage, public_download_headers, request_identifier
 from fuwu_service.transport import is_encrypted_transport, is_secure_transport
 
 
@@ -76,79 +75,63 @@ def api_view(request, **_kwargs):
     return response
 
 
-@csrf_exempt
-def download_view(request, project_id: str, version: str, filename: str):
-    """Django adapter for the anonymous published-asset download route."""
-    if request.method != "GET":
-        return JsonResponse({"code": "method_not_allowed", "message": "method not allowed"}, status=405)
+def _download_response(request, resolve, *, stream=True):
+    """先按公开路由解析数据，再决定是否需要打开制品流。"""
+    if request.method not in {"GET", "HEAD"}:
+        response = JsonResponse({"code": "method_not_allowed", "message": "method not allowed"}, status=405)
+        response["Allow"] = "GET, HEAD"
+        return response
     try:
         service = get_service()
-        # Existing Heyue clients may map ``releases/.../vX.Y.Z/...`` onto
-        # this API prefix.  Normalize only the leading version marker before
-        # the core validator enforces the exact numeric format.
-        descriptor = service.public_download(project_id, version[1:] if version.startswith("v") else version, filename)
+        descriptor, mutable = resolve(service)
+        headers = public_download_headers(descriptor, mutable=mutable)
+        if request.method == "HEAD":
+            service.verify_public_download_head(descriptor)
+            return HttpResponse(headers=headers)
+        if not stream:
+            return HttpResponse(descriptor["body"], headers=headers)
         upstream = service.open_public_download(descriptor)
     except ReleaseError as error:
-        return JsonResponse({"code": error.code, "message": error.message}, status=error.status)
+        response = JsonResponse({"code": error.code, "message": error.message}, status=error.status)
     except Exception:
-        return JsonResponse({"code": "internal_error", "message": "internal server error"}, status=500)
+        response = JsonResponse({"code": "internal_error", "message": "internal server error"}, status=500)
+    else:
+        def chunks():
+            try:
+                while chunk := upstream.read(1024 * 1024):
+                    yield chunk
+            finally:
+                upstream.close()
 
-    def chunks():
-        try:
-            while True:
-                chunk = upstream.read(1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            close = getattr(upstream, "close", None)
-            if callable(close):
-                close()
+        return StreamingHttpResponse(chunks(), headers=headers)
 
-    response = StreamingHttpResponse(chunks(), content_type=mimetypes.guess_type(filename)[0] or "application/octet-stream")
-    response["Content-Length"] = str(descriptor["size"])
-    response["Content-Disposition"] = "attachment; filename*=UTF-8''" + descriptor["name"]
-    response["Cache-Control"] = "public, max-age=31536000, immutable"
-    response["X-Fuwu-SHA256"] = descriptor["sha256"]
+    response["Cache-Control"] = "no-store"
+    if request.method == "HEAD":
+        response["Content-Length"] = str(len(response.content))
+        response.content = b""
     return response
+
+
+@csrf_exempt
+def download_view(request, project_id: str, version: str, filename: str):
+    """兼容带单个 v 前缀的版本号，解析已发布的不可变制品。"""
+    return _download_response(request, lambda service: (
+        service.public_download(project_id, version.removeprefix("v"), filename), False
+    ))
 
 
 @csrf_exempt
 def latest_download_view(request, project_id: str, channel: str):
-    """Django 适配器：匿名读取当前 stable 渠道指针。"""
-    if request.method != "GET":
-        return JsonResponse({"code": "method_not_allowed", "message": "method not allowed"}, status=405)
-    try:
-        descriptor = get_service().public_latest_download(project_id, channel)
-    except ReleaseError as error:
-        return JsonResponse({"code": error.code, "message": error.message}, status=error.status)
-    except Exception:
-        return JsonResponse({"code": "internal_error", "message": "internal server error"}, status=500)
-    response = HttpResponse(descriptor["body"], content_type="application/json")
-    response["Content-Length"] = str(descriptor["size"])
-    response["Content-Disposition"] = "attachment; filename*=UTF-8''latest.json"
-    response["Cache-Control"] = "no-store, max-age=0"
-    response["X-Fuwu-SHA256"] = descriptor["sha256"]
-    return response
+    """匿名读取当前 stable 渠道指针。"""
+    return _download_response(request, lambda service: (
+        service.public_latest_download(project_id, channel), True
+    ), stream=False)
 
 
 @csrf_exempt
 def versions_download_view(request, project_id: str):
-    """Django 适配器：匿名读取已发布 stable 版本列表（供受控降级选择目标）。"""
-    if request.method != "GET":
-        return JsonResponse({"code": "method_not_allowed", "message": "method not allowed"}, status=405)
-    try:
-        descriptor = get_service().public_versions(project_id)
-    except ReleaseError as error:
-        return JsonResponse({"code": error.code, "message": error.message}, status=error.status)
-    except Exception:
-        return JsonResponse({"code": "internal_error", "message": "internal server error"}, status=500)
-    response = HttpResponse(descriptor["body"], content_type="application/json")
-    response["Content-Length"] = str(descriptor["size"])
-    response["Content-Disposition"] = "attachment; filename*=UTF-8''versions.json"
-    response["Cache-Control"] = "no-store, max-age=0"
-    response["X-Fuwu-SHA256"] = descriptor["sha256"]
-    return response
+    """匿名读取已发布的 stable 版本列表。"""
+    return _download_response(request, lambda service: (service.public_versions(project_id), True), stream=False)
 
 
 @csrf_exempt
@@ -193,36 +176,8 @@ def heyue_python_bootstrap_view(request):
 
 @csrf_exempt
 def storage_key_view(request, storage_key: str):
-    """Anonymous compatibility route for Heyue object-storage keys."""
-    if request.method != "GET":
-        return JsonResponse({"code": "method_not_allowed", "message": "method not allowed"}, status=405)
-    try:
-        descriptor, is_latest = get_service().public_storage_download("releases/" + storage_key)
-        upstream = get_service().open_public_download(descriptor)
-    except ReleaseError as error:
-        return JsonResponse({"code": error.code, "message": error.message}, status=error.status)
-    except Exception:
-        return JsonResponse({"code": "internal_error", "message": "internal server error"}, status=500)
-
-    def chunks():
-        try:
-            while True:
-                chunk = upstream.read(1024 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            close = getattr(upstream, "close", None)
-            if callable(close):
-                close()
-
-    content_type = "application/json" if is_latest else (mimetypes.guess_type(descriptor["name"])[0] or "application/octet-stream")
-    response = StreamingHttpResponse(chunks(), content_type=content_type)
-    response["Content-Length"] = str(descriptor["size"])
-    response["Content-Disposition"] = "attachment; filename*=UTF-8''" + descriptor["name"]
-    response["Cache-Control"] = "no-store, max-age=0" if is_latest else "public, max-age=31536000, immutable"
-    response["X-Fuwu-SHA256"] = descriptor["sha256"]
-    return response
+    """为使用对象存储键的客户端提供相同的公开下载响应。"""
+    return _download_response(request, lambda service: service.public_storage_download("releases/" + storage_key))
 
 
 healthz = auth_login = auth_codes = auth_logout = user_info = api_view

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import json
 import datetime as dt
+import hashlib
+import json
 import os
 import sqlite3
 import stat
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import urllib.error
@@ -12,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from fuwu_service import system_update
 from fuwu_service.errors import ReleaseError
 from fuwu_service.system_update import (
     SYSTEM_UPDATE_LATEST_URL,
@@ -178,6 +182,44 @@ class SystemUpdateTests(unittest.TestCase):
                 check_system_update("v0.1.0")
         build_opener.assert_not_called()
 
+    def test_resolves_lightweight_and_nested_annotated_tags_to_full_commit(self):
+        tag = "v0.1.4"
+        commit = {"type": "commit", "sha": "a" * 40}
+        inner = {"type": "tag", "sha": "b" * 40}
+        outer = {"type": "tag", "sha": "c" * 40}
+        base = "https://api.github.com/repos/shiyi-log/fuwu/git"
+        for target, annotations in (
+            (commit, []),
+            (inner, [{"sha": inner["sha"], "object": commit}]),
+            (outer, [{"sha": outer["sha"], "object": inner}, {"sha": inner["sha"], "object": commit}]),
+        ):
+            with self.subTest(target=target), patch("urllib.request.build_opener") as build:
+                reference = {"ref": f"refs/tags/{tag}", "object": target}
+                build.return_value.open.side_effect = [
+                    _Response(json.dumps(data).encode()) for data in (reference, *annotations)
+                ]
+                self.assertEqual(system_update._release_revision(tag), commit["sha"])
+                urls = [call.args[0].full_url for call in build.return_value.open.call_args_list]
+                self.assertEqual(urls, [f"{base}/ref/tags/{tag}", *(f"{base}/tags/{a['sha']}" for a in annotations)])
+
+    def test_rejects_malformed_or_cyclic_tag_targets(self):
+        tag = "v0.1.4"
+        commit = {"type": "commit", "sha": "a" * 40}
+        annotation = {"type": "tag", "sha": "b" * 40}
+        for reference, target, extra in (
+            ("refs/heads/v0.1.4", commit, []),
+            ("refs/tags/v0.1.4", {"type": "commit", "sha": "a" * 7}, []),
+            ("refs/tags/v0.1.4", {"type": "tree", "sha": "a" * 40}, []),
+            ("refs/tags/v0.1.4", annotation, [{"sha": "c" * 40, "object": commit}]),
+            ("refs/tags/v0.1.4", annotation, [{"sha": "b" * 40, "object": annotation}]),
+        ):
+            with self.subTest(reference=reference, target=target, extra=extra), patch.object(
+                system_update, "_github_metadata", side_effect=[{"ref": reference, "object": target}, *extra],
+            ):
+                with self.assertRaises(ReleaseError) as error:
+                    system_update._release_revision(tag)
+                self.assertEqual(error.exception.code, "system_update_invalid_release")
+
     def test_worker_imports_active_release_and_runs_from_current_symlink(self):
         self.assertRegex(__version__, r"^[0-9]+\.[0-9]+\.[0-9]+$")
         root = Path("/srv/fuwu")
@@ -300,3 +342,155 @@ class SystemUpdateTests(unittest.TestCase):
             target.chmod(0o666)
             with self.assertRaisesRegex(OSError, "symlink target is unprotected"):
                 _require_protected_path(link)
+
+
+class UpdateWorkerTests(unittest.TestCase):
+    """使用临时版本树、真实归档和本地任务状态测试失败恢复。"""
+
+    tag = "v0.1.4"
+    revision = "a" * 40
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.old = self.root / "releases/v0.1.3"
+        self.old.mkdir(parents=True)
+        self.current = self.root / "current"
+        self.current.symlink_to(self.old)
+        self.release = self.old.parent / self.tag
+        self.enterContext(patch.object(system_update, "_install_root", return_value=self.root))
+        self.enterContext(patch.object(system_update, "_launch_worker"))
+        self.enterContext(patch.object(system_update, "__version__", "0.1.3"))
+        self.enterContext(patch.object(system_update.os, "geteuid", return_value=0))
+        self.preflight = self.enterContext(patch.object(
+            system_update, "_preflight_install", return_value=(str(self.old), "0.1.3"),
+        ))
+        self.enterContext(patch.object(system_update, "_systemctl_bin", return_value="systemctl"))
+        self.enterContext(patch.object(system_update, "_uv_bin", return_value="uv"))
+        self.run = self.enterContext(patch.object(system_update.subprocess, "run"))
+        self.run.return_value.stdout = "active"
+        self.enterContext(patch.object(system_update, "check_system_update", return_value={"tag": self.tag}))
+        self.enterContext(patch.object(system_update, "_release_revision", return_value=self.revision))
+        self.backup = self.enterContext(patch.object(system_update, "_sqlite_backup"))
+        self.restart = self.enterContext(patch.object(system_update, "_restart_and_health"))
+        self.rollback = self.enterContext(patch.object(system_update, "_restart_health_only"))
+        self.job_id = system_update.queue_system_update(self.tag, from_version="0.1.3")["jobId"]
+        self.staging = self.old.parent / f".staging-{self.job_id}"
+
+    def _run_worker(self, revision=revision):
+        source = self.root / "source"
+        for directory in system_update.SYSTEM_UPDATE_REQUIRED_DIRS:
+            (source / directory).mkdir(parents=True)
+        for filename in system_update.SYSTEM_UPDATE_REQUIRED_FILES:
+            (source / filename).touch()
+        (source / "frontend/apps/web-antd/dist/index.html").write_text("ok")
+        (source / "fuwu-update.json").write_text(json.dumps({
+            "formatVersion": 1, "project": "fuwu", "tag": self.tag, "version": self.tag[1:], "revision": revision,
+        }))
+        archive = self.root / f"fuwu-update-{self.tag[1:]}.tar.gz"
+        with tarfile.open(archive, "w:gz") as stream:
+            for entry in source.iterdir():
+                stream.add(entry, arcname=entry.name)
+        body = archive.read_bytes()
+        sums = f"{hashlib.sha256(body).hexdigest()}  {archive.name}\n".encode()
+        files = {archive.name: body, "SHA256SUMS": sums}
+        metadata = {"assets": [{"name": name, "size": len(content)} for name, content in files.items()]}
+
+        def download(_url, destination, *, max_bytes):
+            destination.write_bytes(files[destination.name])
+
+        with (
+            patch.object(system_update, "_release_metadata", return_value=metadata),
+            patch.object(system_update, "_download", side_effect=download),
+        ):
+            system_update.run_system_update_worker(self.job_id, self.tag)
+        return system_update.get_system_update_job(self.job_id)
+
+    def test_preflight_failure_preserves_preexisting_release(self):
+        self.release.mkdir()
+        marker = self.release / "existing"
+        marker.write_text("keep")
+        self.preflight.side_effect = ReleaseError("system_update_install_invalid", "preflight failed", 503)
+        self.assertEqual(self._run_worker()["errorCode"], "system_update_install_invalid")
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_release_collision_preserves_target_and_removes_own_staging(self):
+        self.release.mkdir()
+        marker = self.release / "existing"
+        marker.write_text("keep")
+        self.assertEqual(self._run_worker()["errorCode"], "system_update_release_exists")
+        self.assertEqual(marker.read_text(), "keep")
+        self.assertFalse(self.staging.exists())
+        self.backup.assert_not_called()
+
+    def test_existing_staging_is_never_cleaned(self):
+        self.staging.mkdir()
+        marker = self.staging / "existing"
+        marker.write_text("keep")
+        self.assertEqual(self._run_worker()["status"], "failed")
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_empty_release_created_during_backup_is_not_replaced(self):
+        self.backup.side_effect = lambda *_: self.release.mkdir()
+        self.assertEqual(self._run_worker()["errorCode"], "system_update_release_exists")
+        self.assertEqual(list(self.release.iterdir()), [])
+        self.assertFalse(self.staging.exists())
+
+    def test_rename_error_cleans_staging_and_reserved_directory(self):
+        with patch.object(Path, "rename", side_effect=OSError("rename failed")):
+            self.assertEqual(self._run_worker()["status"], "failed")
+        self.assertFalse(self.staging.exists())
+        self.assertFalse(self.release.exists())
+        self.assertEqual(self.current.resolve(strict=True), self.old)
+
+    def test_mismatched_commit_fails_before_backup_or_switch(self):
+        self.assertEqual(self._run_worker("b" * 40)["errorCode"], "system_update_manifest_invalid")
+        self.assertFalse(self.staging.exists())
+        self.backup.assert_not_called()
+        self.restart.assert_not_called()
+        self.assertEqual(self.current.resolve(), self.old)
+
+    def test_short_commit_is_rejected(self):
+        self.assertEqual(self._run_worker(self.revision[:7])["errorCode"], "system_update_manifest_invalid")
+        self.backup.assert_not_called()
+
+    def test_dependency_failure_removes_only_new_release(self):
+        self.run.side_effect = [self.run.return_value, subprocess.CalledProcessError(1, "uv")]
+        self.assertEqual(self._run_worker()["status"], "failed")
+        self.assertFalse(self.release.exists())
+        self.assertFalse(self.staging.exists())
+        self.assertEqual(self.current.resolve(strict=True), self.old)
+
+    def test_replaced_directory_is_not_owned_by_the_failed_job(self):
+        def install(command, **_kwargs):
+            if command[0] == "uv":
+                self.release.rename(self.root / "moved")
+                self.release.mkdir()
+                (self.release / "existing").write_text("keep")
+                raise subprocess.CalledProcessError(1, command)
+            return self.run.return_value
+
+        self.run.side_effect = install
+        self.assertEqual(self._run_worker()["status"], "failed")
+        self.assertEqual((self.release / "existing").read_text(), "keep")
+        self.assertEqual(self.current.resolve(strict=True), self.old)
+
+    def test_failed_restart_restores_original_release(self):
+        self.restart.side_effect = ReleaseError("system_update_health_failed", "health failed", 503)
+        self.assertEqual(self._run_worker()["errorCode"], "system_update_health_failed")
+        self.rollback.assert_called_once_with("0.1.3")
+        self.assertEqual(self.current.resolve(strict=True), self.old)
+        self.assertFalse(self.release.exists())
+
+    def test_unverified_rollback_keeps_both_releases(self):
+        self.restart.side_effect = ReleaseError("system_update_health_failed", "health failed", 503)
+        self.rollback.side_effect = ReleaseError("system_update_rollback_failed", "rollback failed", 503)
+        self.assertEqual(self._run_worker()["errorCode"], "system_update_rollback_failed")
+        self.assertTrue(self.old.exists())
+        self.assertTrue(self.release.exists())
+
+    def test_matching_commit_switches_current_and_keeps_both_releases(self):
+        self.assertEqual(self._run_worker()["status"], "succeeded")
+        self.assertEqual(self.current.resolve(strict=True), self.release)
+        self.assertTrue(self.old.exists())
+        self.assertFalse(self.staging.exists())
+        self.restart.assert_called_once_with("0.1.4")

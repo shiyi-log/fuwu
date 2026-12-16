@@ -40,6 +40,8 @@ uv run --frozen python -m fuwu_service.accounts bootstrap-config --database "$FU
 
 管理台“系统更新”页面由 `fuwu.update.manage` 权限保护。页面用 `GET /api/system-update` 检查最新正式 Release；确认后通过 HTTPS `POST /api/system-update` 提交版本 tag，并轮询 `/api/system-update/jobs/{jobId}` 显示下载、校验、备份、切换、重启及健康检查状态。每个正式 GitHub Release 包含由同一 `SOURCE_SHA` 构建的 `fuwu-update-X.Y.Z.tar.gz`，以及列出源码包和更新包摘要的 `SHA256SUMS`。更新包根目录固定包含 `fuwu-update.json`、`.python-version`、`manage.py`、`pyproject.toml`、`uv.lock`、`config/`、`fuwu_service/`、`release_api/` 和构建后的 `frontend/apps/web-antd/dist/`；清单中的 `formatVersion=1`、`project=fuwu`、`version`、`tag`、`revision` 必须分别与 Release 及精确提交一致。
 
+在线更新时会从 GitHub 精确标签引用解析 40 位提交 SHA，附注标签需要逐层解析至提交。更新包中的 `revision` 必须与该提交一致。失败时仅清理本任务创建且仍能确认归属的目录，回滚未通过健康检查时保留新旧版本。
+
 首次在线安装前必须由宿主操作员完成一次 bootstrap。旧的直接运行方式不会自动变成可更新安装：更新器只接受 root 所有、受保护的版本目录、有效 `current` 链接、经 `current` 路由到活动版本的 Nginx `dist` 链接，以及已运行的 `fuwu-server.service`。在线更新 worker 以 root systemd transient unit 运行，只接收固定安装根目录、绝对数据库路径、服务端口及系统工具路径，不导入应用 `.env` 中的密钥。生产 bootstrap 应先保存旧源码、构建后的静态资源、Nginx 配置与 SQLite 一致性快照，再按以下布局迁移；`.env`、`fuwu.config.json`、数据库、staging、logs 和 secrets 必须留在版本目录之外：
 
 ```text
@@ -200,9 +202,13 @@ pnpm --filter @vben/web-antd typecheck
 pnpm --filter @vben/web-antd build
 ```
 
-从 GitHub Release 远端 staging 大型 Docker 归档或手动同步最新发行时，管理页面将 `/api/release-storage/stage-remote`、`/api/release-storage/sync-latest` 的浏览器超时默认设为 15 分钟，可在前端构建环境设置 `VITE_FUWU_STAGE_REMOTE_TIMEOUT_MS` 调整，允许范围为 60 秒至 60 分钟。随附 Nginx 配置将 API 代理读取和发送超时设为 20 分钟，部署环境应为更长的浏览器超时保留额外代理时间。手工 `stage-remote` 完成后仍需单独提交 `/api/release-storage/publish`；发行页手动同步则在同一请求中完成 staging、校验与发布。仅手工 staging 请求在浏览器超时（408/504）或无 HTTP 状态的网络中断等无法判断是否完成时，会保留原 staging 引用和 manifest 派生字段，允许继续提交；不能重复同一 staging 引用，否则会得到 `staging_conflict`。手动同步若响应超时，下次同步会重新发现上游版本，并跳过已发布的内容。其他 4xx、502、503 以及 GitHub 资产、校验、授权或配置错误都属于明确失败，服务端会清理未完成的 staging。切换项目或频道会丢弃页面中的待发布引用，避免跨项目提交。
+管理台手动同步 GitHub Release 时，API 在进程内启动后台线程，沿用当前的对象存储实例，无需为发行同步安装 systemd。内存存储仅适用于单进程开发和测试，进程退出后制品丢失，生产环境应配置持久化对象存储。系统自更新仍使用前述宿主 systemd 服务。
 
-生产 `fuwu-server.service` 启动 5 分钟后执行首轮 GitHub 发行检查，之后每 5 分钟启动一轮；上一轮超时则完成后再开始新一轮。所有启用项目使用现有全局 GitHub 授权，正式版本通过现有存储校验后逐个更新 stable。`journalctl -u fuwu-server.service --grep="Scheduled GitHub release"` 可查看轮次、项目错误代码和各版本的发布结果。项目的发行审计使用 `github-release-poller` 操作者。Django 开发适配器不启动轮询。
+同步状态及发布锁默认保存在安装根下的 `data/release-sync/`。可用绝对路径 `FUWU_RELEASE_SYNC_DIR` 覆盖，Compose 使用持久卷内的 `/data/release-sync`。运行账号需能创建目录及写入文件，目录权限设为 `0700`，文件权限设为 `0600`。同一实例的任务、发布服务和管理请求必须使用同一目录。仍按单实例 SQLite 部署。
+
+`fuwu-server` 启动 5 分钟后首次检查 GitHub，之后以 5 分钟为间隔串行执行。它读取系统默认频道，逐项目按版本顺序发布新正式版。浏览器关闭后继续检查。单独运行 Django 视图时仅处理手动请求。
+
+从 GitHub Release 远端 staging 大型 Docker 归档时，手工 `/api/release-storage/stage-remote` 浏览器请求默认超时 15 分钟，可用 `VITE_FUWU_STAGE_REMOTE_TIMEOUT_MS` 调整；Nginx 上游超时应大于浏览器超时。手动同步的 `/api/release-storage/sync-latest` 立即返回 `202` 与任务 ID，管理页通过受权限保护的 `GET /api/release-storage/sync-jobs/{jobId}` 轮询状态，刷新页面会恢复任务。手工 `stage-remote` 完成后仍须单独提交 `/api/release-storage/publish`；手工 staging 在不确定的网络中断后仍保留既有 staging 引用，不能重复引用下载。明确失败会清理未完成的 staging。
 
 ## Docker Compose
 
@@ -259,6 +265,6 @@ uv run --frozen python manage.py migrate --plan
 uv run --frozen --extra dev pytest
 ```
 
-运行 `python3 scripts/check_deployment.py` 可在不发布宿主端口的临时 Docker 网络中检查随附 Nginx 配置、下载路由头部、HEAD/GET 行为以及可信代理 scheme 处理；该脚本使用 mock API 和临时 TLS 证书，不连接生产系统。构建 API 镜像后，加 `--api-image fuwu-api:0.1.0-acceptance` 会再用真实 API 和全新临时 SQLite 验证：HTTP 和伪造协议头被拒绝，可信 HTTPS 链路可以调用找回接口。测试使用未登记邮箱，不发送邮件。
+运行 `python3 scripts/check_deployment.py` 可在不发布宿主端口的临时 Docker 网络中检查随附 Nginx 配置、下载路由头部、HEAD/GET 行为以及可信代理 scheme 处理；该脚本使用 mock API 和临时 TLS 证书，不连接生产系统。构建 API 镜像后，加 `--api-image fuwu-api:0.1.0-acceptance` 会再用真实 API 和全新临时 SQLite 验证：HTTP 和伪造协议头被拒绝，可信 HTTPS 链路可以调用找回接口。测试使用未登记邮箱，不发送邮件。脚本也会在本次临时 API 中发布合成制品，通过 Nginx 的 `/api/downloads/` 和 `/releases/` 入口分别验证 GET 下载内容、摘要和 HEAD 响应头。
 
 该隔离链路测试不能代替真实入口、SMTP、S3、生产数据库备份或匿名客户端下载验收，后者必须分别保存证据。Docker 构建上下文排除了 `.env`、`secrets/`、`data/`、staging、数据库、备份和生成归档，不应把运行配置打入镜像。

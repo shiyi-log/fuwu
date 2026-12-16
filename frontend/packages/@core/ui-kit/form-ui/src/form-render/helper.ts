@@ -1,55 +1,64 @@
-import type {
-  AnyZodObject,
-  ZodDefault,
-  ZodEffects,
-  ZodNumber,
-  ZodString,
-  ZodTypeAny,
-} from 'zod';
+import type { TypedSchema } from 'vee-validate';
+import type { ZodIssue } from 'zod';
 
-import { isObject, isString } from '@vben-core/shared/utils';
+import { isObject } from '@vben-core/shared/utils';
 
-/**
- * Get the lowest level Zod type.
- * This will unpack optionals, refinements, etc.
- */
-export function getBaseRules<
-  ChildType extends AnyZodObject | ZodTypeAny = ZodTypeAny,
->(schema: ChildType | ZodEffects<ChildType>): ChildType | null {
-  if (!schema || isString(schema)) return null;
-  if ('innerType' in schema._def)
-    return getBaseRules(schema._def.innerType as ChildType);
+import { ZodDefault, ZodOptional, ZodPipe, ZodTransform, ZodType } from 'zod';
 
-  if ('schema' in schema._def)
-    return getBaseRules(schema._def.schema as ChildType);
+function getInnerRule(schema: ZodType): undefined | ZodType {
+  if (schema instanceof ZodPipe) {
+    const input = schema.in instanceof ZodTransform ? schema.out : schema.in;
+    return input instanceof ZodType ? input : undefined;
+  }
 
-  return schema as ChildType;
+  const { def } = schema;
+  return 'innerType' in def && def.innerType instanceof ZodType
+    ? def.innerType
+    : undefined;
 }
 
-/**
- * Search for a "ZodDefault" in the Zod stack and return its value.
- */
-export function getDefaultValueInZodStack(schema: ZodTypeAny): any {
-  if (!schema || isString(schema)) {
-    return;
-  }
-  const typedSchema = schema as unknown as ZodDefault<ZodNumber | ZodString>;
+export function getBaseRules(schema: ZodType): ZodType {
+  const inner = getInnerRule(schema);
+  return inner ? getBaseRules(inner) : schema;
+}
 
-  if (typedSchema._def.typeName === 'ZodDefault')
-    return typedSchema._def.defaultValue();
+export function getDefaultValueInZodStack(schema: ZodType): unknown {
+  if (schema instanceof ZodDefault) return schema.def.defaultValue;
+  const inner = getInnerRule(schema);
+  return inner && getDefaultValueInZodStack(inner);
+}
 
-  if ('innerType' in typedSchema._def) {
-    return getDefaultValueInZodStack(
-      typedSchema._def.innerType as unknown as ZodTypeAny,
-    );
-  }
-  if ('schema' in typedSchema._def) {
-    return getDefaultValueInZodStack(
-      (typedSchema._def as any).schema as ZodTypeAny,
-    );
-  }
+export function isZodFieldRequired(schema: ZodType): boolean {
+  // 读取输入标记，避免在渲染期间同步触发异步校验和默认值工厂。
+  const input = schema instanceof ZodDefault ? schema.unwrap() : schema;
+  return input._zod.optin === undefined;
+}
 
-  return undefined;
+function fieldMessages(issue: ZodIssue): string[] {
+  if (issue.code === 'invalid_union' && issue.errors.length > 0) {
+    return issue.errors.flatMap((branch) => branch.flatMap(fieldMessages));
+  }
+  return [issue.message];
+}
+
+export function toFieldSchema(schema: ZodType, required: boolean): TypedSchema {
+  return {
+    __type: 'VVTypedSchema',
+    describe: () => ({ exists: true, required }),
+    async parse(value) {
+      // 清空必填项时检查内层规则。数组也有 unwrap，不能将数组校验替换成元素校验。
+      let rule = schema;
+      if (required && value === undefined) {
+        while (rule instanceof ZodDefault || rule instanceof ZodOptional) {
+          rule = rule.unwrap() as ZodType;
+        }
+      }
+      const result = await rule.safeParseAsync(value);
+      if (result.success) return { errors: [], value: result.data };
+      const errors = result.error.issues.flatMap(fieldMessages);
+      return { errors: [{ errors }] };
+    },
+  };
 }
 
 export function isEventObjectLike(obj: any) {

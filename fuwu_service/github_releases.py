@@ -136,7 +136,7 @@ def _is_formal_release(item: Any) -> bool:
 
 
 def discover_latest_release(repository: str, *, github_token: str | None = None) -> dict[str, Any]:
-    """Return the newest final release in GitHub's listing order."""
+    """按 GitHub 列表顺序返回最近的正式发行。"""
     opener, headers = _github_release_client(repository, github_token)
     releases = _release_page(repository, opener, headers, 1)
     release = next((item for item in releases if _is_formal_release(item)), None)
@@ -151,7 +151,7 @@ def discover_releases_after(
     *,
     github_token: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Validate newer formal releases in ascending order across GitHub pages."""
+    """跨页收集新版正式发行，按数值版本升序依次校验。"""
     opener, headers = _github_release_client(repository, github_token)
     candidates: dict[tuple[int, ...], Mapping[str, Any]] = {}
     for page in count(1):

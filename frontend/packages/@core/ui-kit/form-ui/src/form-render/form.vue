@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { GenericObject } from 'vee-validate';
-import type { ZodTypeAny } from 'zod';
 
 import type {
   FormCommonConfig,
@@ -9,7 +8,7 @@ import type {
   FormShape,
 } from '../types';
 
-import { computed } from 'vue';
+import { computed, toRaw } from 'vue';
 
 import { Form } from '@vben-core/shadcn-ui';
 import {
@@ -59,21 +58,14 @@ const { isCalculated, keepFormItemIndex, wrapperRef } = useExpandable(props);
 const shapes = computed(() => {
   const resultShapes: FormShape[] = [];
   props.schema?.forEach((schema) => {
-    const { fieldName } = schema;
-    const rules = schema.rules as ZodTypeAny;
-
-    let typeName = '';
-    if (rules && !isString(rules)) {
-      typeName = rules._def.typeName;
-    }
-
-    const baseRules = getBaseRules(rules) as ZodTypeAny;
+    const { fieldName, rules } = schema;
+    const rule = rules && !isString(rules) ? toRaw(rules) : undefined;
 
     resultShapes.push({
-      default: getDefaultValueInZodStack(rules),
+      default: rule && getDefaultValueInZodStack(rule),
       fieldName,
-      required: !['ZodNullable', 'ZodOptional'].includes(typeName),
-      rules: baseRules,
+      required: rule?.type !== 'nullable' && rule?.type !== 'optional',
+      rules: rule && getBaseRules(rule),
     });
   });
   return resultShapes;

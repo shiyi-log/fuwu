@@ -192,6 +192,23 @@ class PublishConsistencyTests(unittest.TestCase):
         changed_stage.assert_not_called()
         self.assertEqual(self.repository.get_latest("fuwu", "stable")["version"], "1.0.14")
 
+    def test_sync_rechecks_existing_objects_after_restart_or_pointer_loss(self):
+        self.publish("1.0.14")
+        _, manifest = self.job("1.0.14")
+        discovery = {**manifest, "assetNames": ["asset.tgz"], "_manifest": manifest}
+        del self.store.objects[self.pointer_key]
+        for store in (self.store, MemoryObjectStore()):
+            with self.subTest(store=type(store).__name__):
+                service = ReleaseService(self.repository, store, staging_dir=self.root)
+                with patch.object(service, "_discover_latest_github_release", return_value=discovery), \
+                     patch.object(service, "_stage_remote_release") as stage, \
+                     self.assertRaises(ReleaseError) as error:
+                    service.sync_latest_github_release(
+                        "fuwu", "example-org/fuwu", "stable", actor="acceptance", request_id="repeat",
+                    )
+                self.assertEqual((error.exception.code, error.exception.status), ("storage_verification_failed", 502))
+                stage.assert_not_called()
+
     def test_sync_latest_never_downgrades_a_newer_channel_pointer(self):
         self.repository.create_project({"id": "fuwu", "name": "Fuwu", "repository": "example-org/fuwu"})
         self.publish("1.0.15")

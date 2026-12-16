@@ -1,4 +1,4 @@
-"""同一服务器目标的部署任务跨进程互斥。"""
+"""发行同步与服务器部署使用同一个持久化目录，按任务类型分别加锁。"""
 
 import fcntl
 import os
@@ -9,7 +9,7 @@ from .errors import ReleaseError
 from .runtime_config import release_sync_directory
 
 
-def acquire_job_lock(name: str, *, blocking: bool) -> BinaryIO:
+def acquire_job_lock(name: str = "jobs.lock", *, blocking: bool = True) -> BinaryIO:
     path = release_sync_directory() / name
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.parent.lstat()

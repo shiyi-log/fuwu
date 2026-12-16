@@ -376,8 +376,6 @@ def update_storage_settings(admin_store: Any, service: Any, body: Mapping[str, A
     settings = validate_storage_settings(body, allowed_endpoints=allowed_endpoints if allowed_endpoints is not None else os.environ.get("FUWU_S3_ALLOWED_ENDPOINTS", ""))
     access, secret, token = _credential_values(body)
     path = credentials_file or managed_credentials_path()
-    current = admin_store.storage_configuration(_service_defaults(service))
-    destination = {field: current.get(field, "") for field in STORAGE_FIELDS}
     timeout_env = os.environ.copy()
     try:
         timeout = float(timeout_env.get("FUWU_S3_TIMEOUT", "30"))
@@ -385,7 +383,9 @@ def update_storage_settings(admin_store: Any, service: Any, body: Mapping[str, A
             raise ValueError
     except (TypeError, ValueError):
         raise ReleaseError("invalid_storage_config", "storage timeout is invalid", 500) from None
-    with service._mutation_lock:
+    with service.mutation(wait=False):
+        current = admin_store.storage_configuration(_service_defaults(service))
+        destination = {field: current.get(field, "") for field in STORAGE_FIELDS}
         if _has_releases_or_pointers(service) and any(destination[field] != settings[field] for field in STORAGE_FIELDS):
             raise ReleaseError("storage_destination_locked", "storage destination cannot change after publication", 409)
         previous_credentials: AwsCredentials | None = None

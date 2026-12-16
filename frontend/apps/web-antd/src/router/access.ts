@@ -46,7 +46,8 @@ async function generateAccess(options: GenerateMenuAndRoutesOptions) {
     (route.name !== 'AwsAccounts' || codes.includes('aws.accounts.manage')) &&
     (route.name !== 'Deployments' || (codes.includes('release.storage.read') && codes.includes('release.storage.deploy'))) &&
     (route.name !== 'Users' || codes.includes('users.manage')) &&
-    (route.name !== 'SystemUpdate' || codes.includes('fuwu.update.manage')),
+    (route.name !== 'SystemUpdate' || codes.includes('fuwu.update.manage')) &&
+    (route.name !== 'RuntimeStatus' || codes.includes('settings.manage')),
   );
   return generateAccessible('frontend', {
     ...options, routes: [...routes, ...projectRoutes],

@@ -39,7 +39,10 @@ def read_staging_bundle(staging_dir: Path, job_ref: str, request: Mapping[str, A
         checksums[checksum_path] = parts[0].lower()
     if not checksums:
         raise ReleaseError("invalid_checksums", "SHA256SUMS is empty", 422)
-    asset_names = [Path(entry["path"]).name for entry in entries]
+    # 匿名下载和兼容路由都只接受根目录下的文件名。
+    asset_names = [entry["path"] for entry in entries]
+    if any("/" in name or name in {"manifest.json", "SHA256SUMS"} for name in asset_names):
+        raise ReleaseError("invalid_asset_path", "asset must be a root-level file", 422)
     if len(asset_names) != len(set(asset_names)):
         raise ReleaseError("invalid_manifest", "asset names must be unique", 422)
     declared_checksums = manifest.get("checksums", {})

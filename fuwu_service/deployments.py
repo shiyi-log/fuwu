@@ -58,7 +58,7 @@ _ERRORS = {
 def _repository(service: ReleaseService):
     # 后台进度写入不可复用正在发布的事务。内存仓库只在本地使用，短事务单独加锁。
     if service.repository.path == ":memory:":
-        with service._mutation_lock:
+        with service.mutation():
             yield service.repository
     else:
         repo = SQLiteRepository(service.repository.path, migrate=False)

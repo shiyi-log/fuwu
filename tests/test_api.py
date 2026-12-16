@@ -52,7 +52,19 @@ class DjangoApiTests(unittest.TestCase):
         self.assertEqual(response.json()["job"]["progress"], 100)
         releases = self.client.get("/api/releases?project=sample-app", HTTP_AUTHORIZATION="Bearer reader")
         self.assertEqual(releases.status_code, 200)
-        self.assertTrue(releases.json()["items"][0]["latest"])
+        item = releases.json()["items"][0]
+        self.assertTrue(item["latest"])
+        self.assertEqual(item["objectHeadStatus"], "verified")
+
+        with patch.object(views.get_service().store, "head_object") as head:
+            metadata = self.client.get("/api/releases?project=sample-app&verifyObjects=false", HTTP_AUTHORIZATION="Bearer reader")
+            head.assert_not_called()
+        self.assertEqual(metadata.status_code, 200)
+        self.assertEqual(metadata.json()["items"], [{key: value for key, value in item.items() if key != "objectHeadStatus"}])
+
+        invalid = self.client.get("/api/releases?project=sample-app&verifyObjects=invalid", HTTP_AUTHORIZATION="Bearer reader")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["code"], "invalid_verify_objects")
 
     def test_storage_settings_route_is_registered_in_django(self) -> None:
         response = self.client.patch(
@@ -82,18 +94,16 @@ class DjangoApiTests(unittest.TestCase):
             github_store.assert_not_called()
             sync_latest.assert_not_called()
 
-    def test_sync_latest_route_forwards_registered_project_and_returns_publish_result(self) -> None:
+    def test_sync_latest_route_queues_project_scoped_job(self) -> None:
         service = views.get_service()
         service.create_project(
             {"id": "sample-app", "name": "Sample app", "repository": "example-org/sample-app"},
             actor="test-admin",
             request_id="django-create-project",
         )
-        result = {"status": "published", "latest": {"version": "0.0.2"}, "release": {"version": "0.0.2"}}
-        github_store = type("GithubStore", (), {"get_token": lambda _self: "ghs-test-token"})()
+        result = {"jobId": "a" * 32, "project": "sample-app", "channel": "beta", "status": "queued"}
         with patch.dict(os.environ, {"FUWU_AUTH_TOKENS": json.dumps({"publisher": ["release.storage.publish"]})}), \
-             patch("fuwu_service.api._github_authorizations", return_value=github_store), \
-             patch.object(service, "sync_latest_github_release", return_value=(201, result)) as sync_latest:
+             patch("fuwu_service.api.queue_release_sync", return_value=result) as queue_job:
             response = self.client.post(
                 "/api/release-storage/sync-latest",
                 data=json.dumps({"project": "sample-app", "channel": "beta"}),
@@ -101,14 +111,33 @@ class DjangoApiTests(unittest.TestCase):
                 HTTP_AUTHORIZATION="Bearer publisher",
                 HTTP_X_REQUEST_ID="caller-supplied-id",
             )
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json(), result)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"job": result})
         self.assertEqual(response["Cache-Control"], "no-store")
-        args, kwargs = sync_latest.call_args
-        self.assertEqual(args, ("sample-app", "example-org/sample-app", "beta"))
-        self.assertEqual(kwargs["github_token"], "ghs-test-token")
-        self.assertTrue(kwargs["request_id"].startswith("req-"))
-        self.assertNotEqual(kwargs["request_id"], "caller-supplied-id")
+        self.assertEqual(queue_job.call_args.args, ("sample-app", "beta"))
+        self.assertTrue(queue_job.call_args.kwargs["actor"].startswith("token-"))
+
+    def test_sync_job_route_requires_publish_permission_and_project_scope(self) -> None:
+        service = views.get_service()
+        service.create_project(
+            {"id": "sample-app", "name": "Sample app", "repository": "example-org/sample-app"},
+            actor="test-admin",
+            request_id="django-create-project",
+        )
+        job = {"jobId": "a" * 32, "status": "running", "project": "sample-app", "channel": "stable"}
+        with patch.dict(os.environ, {"FUWU_AUTH_TOKENS": json.dumps({"publisher": ["release.storage.publish"], "reader": ["release.storage.read"]})}), \
+             patch("fuwu_service.api.get_release_sync_job", return_value=job) as get_job:
+            response = self.client.get(
+                f"/api/release-storage/sync-jobs/{'a' * 32}?project=sample-app",
+                HTTP_AUTHORIZATION="Bearer publisher",
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"job": job})
+            get_job.assert_called_once_with("a" * 32, project="sample-app")
+            self.assertEqual(self.client.get(
+                f"/api/release-storage/sync-jobs/{'a' * 32}?project=sample-app",
+                HTTP_AUTHORIZATION="Bearer reader",
+            ).status_code, 403)
 
 
 if __name__ == "__main__":

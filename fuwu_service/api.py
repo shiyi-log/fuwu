@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 from . import auth, aws_accounts, managed_servers
@@ -24,6 +25,7 @@ from .github_auth import (
 )
 from .storage_settings import storage_settings_payload, update_storage_settings
 from .system_update import check_system_update, get_system_update_job, queue_system_update, validate_system_update_tag
+from .release_jobs import get_release_sync_job, queue_release_sync
 from .version import __version__
 
 
@@ -250,7 +252,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             rbac.require(authorization, "release.storage.read")
             project_id = _allowed_project(rbac, authorization, query.get("project"))
             project = service.repository.get_project(project_id)
-            if project is None:
+            if project is None or not project["active"]:
                 raise ReleaseError("project_not_found", "project was not found", 404)
             github_token = _github_authorizations().get_token()
             response = service.discover_latest_github_release(project["repository"], github_token=github_token)
@@ -262,19 +264,12 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             if set(body) - {"project", "channel"}:
                 raise ReleaseError("invalid_sync_request", "latest release sync request is invalid", 422)
             project_id = _allowed_project(rbac, authorization, body.get("project"))
-            channel = validate_channel(body.get("channel", "stable"))
+            channel = validate_channel(body["channel"] if "channel" in body else administration_store().default_channel())
             project = service.repository.get_project(project_id)
-            if project is None:
+            if project is None or not project["active"]:
                 raise ReleaseError("project_not_found", "project was not found", 404)
-            github_token = _github_authorizations().get_token()
-            code, response = service.sync_latest_github_release(
-                project_id,
-                project["repository"],
-                channel,
-                actor=actor,
-                request_id=request_id,
-                github_token=github_token,
-            )
+            response = {"job": queue_release_sync(project_id, channel, actor=actor, service=service)}
+            code = 202
         elif path == "/api/release-storage/stage-remote" and method == "POST":
             category, action, route = "release", "stage_remote", path
             rbac.require(authorization, "release.storage.publish")
@@ -427,6 +422,54 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 200, administration_store().update_settings(body, service)
             else:
                 code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
+        elif path == "/api/runtime-status":
+            category, action, route = "system", "runtime_status", path
+            rbac.require(authorization, "settings.manage")
+            if method != "GET":
+                code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
+            else:
+                checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                database = administration_store().probe_database()
+                release_database = service.repository.probe_database()
+                probe = getattr(service.store, "probe", None)
+                if callable(probe):
+                    storage = probe(timeout=3)
+                    storage_status = "healthy" if storage.get("reachable") else "unavailable"
+                else:
+                    storage = {"reachable": None, "connectivityCheckedAt": checked_at}
+                    storage_status = "not_configured"
+                components = {
+                    "application": {
+                        "status": "healthy" if __version__ != "unknown" else "unavailable",
+                        "version": __version__,
+                    },
+                    "database": {
+                        "status": "unavailable" if "unavailable" in {
+                            database["status"], release_database["status"],
+                        } else "healthy",
+                        "latencyMs": database["latencyMs"],
+                        "releaseRepositoryLatencyMs": release_database["latencyMs"],
+                    },
+                    "objectStorage": {
+                        "status": storage_status,
+                        "provider": type(service.store).__name__,
+                        "bucket": getattr(service.store, "bucket", None),
+                        "region": getattr(service.store, "region", None),
+                        "reachable": storage.get("reachable"),
+                        "connectivityCheckedAt": storage.get("connectivityCheckedAt"),
+                    },
+                }
+                if (
+                    components["application"]["status"] == "unavailable"
+                    or components["database"]["status"] == "unavailable"
+                    or storage_status == "unavailable"
+                ):
+                    overall = "unavailable"
+                elif storage_status == "not_configured":
+                    overall = "degraded"
+                else:
+                    overall = "healthy"
+                code, response = 200, {"status": overall, "checkedAt": checked_at, "components": components}
         elif match := re.fullmatch(r"/api/system-update/jobs/([0-9a-f]{32})", path):
             category, action, route = "system", "update_job", "/api/system-update/jobs/{jobId}"
             rbac.require(authorization, "fuwu.update.manage")
@@ -434,6 +477,13 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
             else:
                 code, response = 200, {"job": get_system_update_job(match[1])}
+        elif match := re.fullmatch(r"/api/release-storage/sync-jobs/([0-9a-f]{32})", path):
+            category, action, route = "release", "sync_job", "/api/release-storage/sync-jobs/{jobId}"
+            if method != "GET":
+                raise ReleaseError("method_not_allowed", "method is not allowed", 405)
+            rbac.require(authorization, "release.storage.publish")
+            project_id = _allowed_project(rbac, authorization, query.get("project"))
+            code, response = 200, {"job": get_release_sync_job(match[1], project=project_id)}
         elif path == "/api/system-update":
             category, action, route = "system", "check_update", path
             rbac.require(authorization, "fuwu.update.manage")
@@ -533,7 +583,8 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
     except Exception:
         code, response = 500, {"code": "internal_error", "message": "internal server error", "request_id": request_id}
     finally:
-        if path != "/healthz":
+        # 成功的状态探测不申请 SQLite 写锁，鉴权失败等异常仍进入操作日志。
+        if path != "/healthz" and not (code == 200 and action == "runtime_status"):
             # Log only predefined route templates; unknown request paths and
             # query strings may contain secrets and must not be persisted.
             if route.startswith("/api/auth/") and route not in {

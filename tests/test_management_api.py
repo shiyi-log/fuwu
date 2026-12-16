@@ -161,6 +161,31 @@ class ManagementApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(all(row["project_id"] == "alpha" for row in logs["items"]))
 
+    def test_runtime_status_requires_settings_permission_and_checks_live_components(self):
+        reader_token = self.login("reader", "Strong-Reader-Password-2026")
+        admin_token = self.login()
+        self.assertEqual(self.call("GET", "/api/runtime-status")[0], 401)
+        self.assertEqual(self.call("GET", "/api/runtime-status", token=reader_token)[0], 403)
+
+        status, result = self.call("GET", "/api/runtime-status", token=admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["components"]["application"]["status"], "healthy")
+        self.assertEqual(result["components"]["database"]["status"], "healthy")
+        self.assertGreaterEqual(result["components"]["database"]["releaseRepositoryLatencyMs"], 0)
+        self.assertEqual(result["components"]["objectStorage"]["status"], "not_configured")
+        self.assertIn("checkedAt", result)
+
+    def test_runtime_status_reports_database_probe_failure_without_exposing_details(self):
+        admin_token = self.login()
+        with patch.object(self.service.repository, "probe_database", return_value={"status": "unavailable", "latencyMs": 1}):
+            status, result = self.call("GET", "/api/runtime-status", token=admin_token)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["components"]["database"]["status"], "unavailable")
+        self.assertNotIn("path", repr(result).lower())
+
     def test_latest_release_discovery_uses_project_repository_and_global_github_token(self):
         token = self.login()
         discovered = {
@@ -203,18 +228,14 @@ class ManagementApiTests(unittest.TestCase):
 
     def test_sync_latest_endpoint_requires_publish_and_uses_registered_repository(self):
         token = self.login()
-        result = {"status": "published", "latest": {"tag": "v0.0.2"}, "release": {"version": "0.0.2"}}
-        github_store = type("GithubStore", (), {"get_token": lambda _self: "ghs-test-token"})()
-        with patch("fuwu_service.api._github_authorizations", return_value=github_store), \
-             patch.object(self.service, "sync_latest_github_release", return_value=(201, result)) as sync_latest:
+        result = {"jobId": "a" * 32, "project": "alpha", "channel": "beta", "status": "queued"}
+        with patch("fuwu_service.api.queue_release_sync", return_value=result) as queue_job:
             status, response = self.call("POST", "/api/release-storage/sync-latest", token=token,
                                          body={"project": "alpha", "channel": "beta"})
 
-        self.assertEqual((status, response), (201, result))
-        args, kwargs = sync_latest.call_args
-        self.assertEqual(args, ("alpha", "owner/alpha", "beta"))
-        self.assertEqual(kwargs["github_token"], "ghs-test-token")
-        self.assertTrue(kwargs["request_id"].startswith("req-"))
+        self.assertEqual((status, response), (202, {"job": result}))
+        self.assertEqual(queue_job.call_args.args, ("alpha", "beta"))
+        self.assertTrue(queue_job.call_args.kwargs["actor"].startswith("user:"))
         self.assertEqual(self.call("POST", "/api/release-storage/sync-latest", token=token,
                                    body={"project": "alpha", "repository": "attacker/repository"})[0], 422)
 

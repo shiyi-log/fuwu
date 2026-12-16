@@ -33,7 +33,7 @@ def runtime_root(env: Mapping[str, str] | None = None) -> Path:
 
 
 def release_sync_directory() -> Path:
-    """部署目标锁使用稳定目录，避免更新后失去互斥。"""
+    """发布任务与所有写操作共用一个稳定的状态目录。"""
     configured = os.environ.get("FUWU_RELEASE_SYNC_DIR")
     if not configured:
         return runtime_root() / "data" / "release-sync"

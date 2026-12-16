@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ReleaseError
-from .projects import ProjectInputError
+from .projects import ProjectInputError, normalize_repository
 
 
 UTC = dt.timezone.utc
@@ -146,6 +146,7 @@ def validate_manifest(manifest: Mapping[str, Any], requested: Mapping[str, Any] 
     revision = validate_revision(result.get("revision"))
     if not result.get("repository") or not isinstance(result.get("repository"), str):
         raise ReleaseError("invalid_manifest", "manifest repository is required", 422)
+    result["repository"] = project_value(normalize_repository, result["repository"])
     validate_tag(result.get("tag"), version)
     release_id = result.get("releaseId")
     valid_release_id = (
@@ -169,8 +170,10 @@ def validate_manifest(manifest: Mapping[str, Any], requested: Mapping[str, Any] 
     entries = _asset_entries(result.get("assets"))
     result["version"] = version
     result["revision"] = revision
-    result.setdefault("publishedAt", now_iso())
-    result.setdefault("verifiedAt", now_iso())
+    # 延迟到首次写入不可变清单时补时间，避免再次发现或暂存时生成不同的发行摘要。
+    for field in ("publishedAt", "verifiedAt"):
+        if field in result and (not isinstance(result[field], str) or not result[field].strip()):
+            raise ReleaseError("invalid_manifest", "manifest timestamp is invalid", 422)
     # The public object-storage v1 contract is consumed by Heyue's anonymous
     # updater, which requires this exact source marker in both manifest and
     # latest pointer documents. Normalize upstream or legacy values here so

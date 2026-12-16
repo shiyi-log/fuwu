@@ -56,12 +56,13 @@ const schema: VbenFormSchema[] = [
         async (value: string) => {
           return !(await isMenuNameExists(value, formData.value?.id));
         },
-        (value) => ({
-          message: $t('ui.formRules.alreadyExists', [
-            $t('system.menu.menuName'),
-            value,
-          ]),
-        }),
+        {
+          error: ({ input }) =>
+            $t('ui.formRules.alreadyExists', [
+              $t('system.menu.menuName'),
+              String(input),
+            ]),
+        },
       ),
   },
   {
@@ -139,12 +140,13 @@ const schema: VbenFormSchema[] = [
         async (value: string) => {
           return !(await isMenuPathExists(value, formData.value?.id));
         },
-        (value) => ({
-          message: $t('ui.formRules.alreadyExists', [
-            $t('system.menu.path'),
-            value,
-          ]),
-        }),
+        {
+          error: ({ input }) =>
+            $t('ui.formRules.alreadyExists', [
+              $t('system.menu.path'),
+              String(input),
+            ]),
+        },
       ),
   },
   {

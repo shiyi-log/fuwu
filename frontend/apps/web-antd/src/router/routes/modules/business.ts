@@ -1,5 +1,5 @@
 import type { RouteRecordRaw } from 'vue-router';
-import { ArrowUpToLine, Grid, LockKeyhole, RotateCw, Settings, UserRoundPen } from '@vben/icons';
+import { Activity, ArrowUpToLine, Grid, LockKeyhole, RotateCw, Settings, UserRoundPen } from '@vben/icons';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -26,6 +26,11 @@ const routes: RouteRecordRaw[] = [
     name: 'SystemUpdate', path: '/system-update',
     component: () => import('#/views/system-update/index.vue'),
     meta: { title: '系统更新', icon: RotateCw, order: 1005 },
+  },
+  {
+    name: 'RuntimeStatus', path: '/runtime-status',
+    component: () => import('#/views/runtime-status/index.vue'),
+    meta: { title: '运行状态', icon: Activity, order: 1007 },
   },
   {
     name: 'Settings', path: '/settings',

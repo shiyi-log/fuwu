@@ -91,13 +91,18 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       // credentials or other user data.
       const status = error?.response?.status;
       if (status === 401) {
-        // Authentication handling already redirects or refreshes the session.
+        // 会话过期由统一认证流程处理。
         return;
       }
       // AWS 页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
-      const url = error?.config?.url ?? '';
+      const { method, url = '' } = error?.config ?? {};
       if (/^\/aws-accounts(?:\/|$)/.test(url) ||
         url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
+      // 发行页在对应项目卡片内展示错误，轮询重试期间也不重复弹窗。
+      if (
+        (method === 'get' && (url === '/release-storage/latest' || url.startsWith('/release-storage/sync-jobs/'))) ||
+        (method === 'post' && url === '/release-storage/sync-latest')
+      ) return;
       if (
         status === 409 &&
         (error?.response?.data?.code === 'release_conflict' ||

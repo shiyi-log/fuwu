@@ -92,9 +92,15 @@ class AccountTests(unittest.TestCase):
             self.assertTrue(PBKDF2PasswordHasher().verify(PASSWORD, encoded))
 
     def test_expired_and_unknown_sessions_fail_without_secret(self) -> None:
-        with patch("fuwu_service.accounts.time.time", return_value=1000):
-            token = self.session()
-        with patch("fuwu_service.accounts.time.time", return_value=4600):
+        login_time = 1000
+        expires_at = login_time + 48 * 60 * 60
+        with patch("fuwu_service.accounts.time.time", return_value=login_time):
+            result = self.store.login("admin", PASSWORD)
+        token = result["accessToken"]
+        self.assertEqual(result["expiresAt"], expires_at)
+        with patch("fuwu_service.accounts.time.time", return_value=expires_at - 1):
+            self.assertEqual(self.store.authenticate(token)["id"], self.admin["id"])
+        with patch("fuwu_service.accounts.time.time", return_value=expires_at):
             self.assert_error("unauthorized", self.store.authenticate, token)
         for token in ["fuwu-account-v1.unknown", "bad-token", "x" * 1024]:
             error = self.assert_error("unauthorized", self.store.authenticate, token)

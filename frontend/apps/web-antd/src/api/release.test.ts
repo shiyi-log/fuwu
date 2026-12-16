@@ -1,8 +1,10 @@
+// @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   getLatestGitHubReleaseApi,
   getReleaseListApi,
+  getReleaseSyncJobApi,
   getStageRemoteTimeoutMs,
   stageLatestReleaseApi,
   stageRemoteReleaseApi,
@@ -106,56 +108,50 @@ describe('syncLatestGitHubReleaseApi', () => {
   });
 
   it('requests server-side discovery, staging, validation, and publication', async () => {
-    const result = {
-      status: 'published',
-      latest: {
-        repository: 'shiyi-log/fuwu',
-        tag: 'v0.0.2',
-        version: '0.0.2',
-        revision: 'a'.repeat(40),
-        releaseId: 123,
-        publishedAt: '2026-11-10T01:00:00Z',
-        assets: [{ name: 'fuwu.tar.gz', size: 42 }],
-        manifest: { assets: [{ path: 'fuwu.tar.gz' }] },
-      },
-      release: { version: '0.0.2' },
-    };
-    const post = vi.spyOn(requestClient, 'post').mockResolvedValue(result);
-    await expect(syncLatestGitHubReleaseApi('fuwu', 'stable')).resolves.toEqual({
-      ...result,
-      latest: { ...result.latest, project: 'fuwu', assets: ['fuwu.tar.gz'] },
-    });
+    const result = { jobId: 'a'.repeat(32), status: 'queued', project: 'fuwu', channel: 'stable' };
+    const post = vi.spyOn(requestClient, 'post').mockResolvedValue({ job: result });
+    await expect(syncLatestGitHubReleaseApi('fuwu', 'stable')).resolves.toEqual(result);
     const [url, body, config] = post.mock.calls[0] as [string, Record<string, unknown>, Record<string, any>];
     expect(url).toBe('/release-storage/sync-latest');
     expect(body).toEqual({ project: 'fuwu', channel: 'stable' });
-    expect(config.timeout).toBe(900_000);
+    expect(config.timeout).toBe(30_000);
+  });
+});
+
+describe('后台同步任务接口', () => {
+  const jobId = 'a'.repeat(32);
+  const job = { jobId, project: 'heyue', channel: 'stable', status: 'succeeded' };
+  const latest = {
+    project: 'heyue', repository: 'example/heyue', version: '1.0.14', tag: 'v1.0.14',
+    revision: 'b'.repeat(40), releaseId: 456, manifest: { assets: {} },
+    assets: [{ name: 'heyue.tar.gz', size: 42 }],
+  };
+  beforeEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it.each(['already_published', 'current_newer'])('normalizes upstream asset records for %s responses', async (status) => {
-    vi.spyOn(requestClient, 'post').mockResolvedValue({
-      status,
-      latest: {
-        project: 'heyue',
-        repository: 'shiyi-log/heyue',
-        tag: 'v1.0.14',
-        version: '1.0.14',
-        revision: 'b'.repeat(40),
-        releaseId: '456',
-        assets: [{ name: 'heyue.tar.gz', size: 42 }, { name: 'heyue.tar.gz', size: 42 }],
-        manifest: { assets: {} },
-      },
-      current: { version: '1.0.15' },
+  it.each(['published', 'already_published', 'current_newer'])('将 %s 的资产记录转换为文件名', async (status) => {
+    const get = vi.spyOn(requestClient, 'get').mockResolvedValue({
+      job: { ...job, result: { status, latest, statusCode: 200 } },
     });
-    await expect(syncLatestGitHubReleaseApi('heyue', 'stable')).resolves.toMatchObject({
-      status,
-      latest: { project: 'heyue', assets: ['heyue.tar.gz'], publishedAt: null },
-      current: { version: '1.0.15' },
+    await expect(getReleaseSyncJobApi(jobId, 'heyue', 'stable')).resolves.toMatchObject({
+      jobId, result: { status, latest: { assets: ['heyue.tar.gz'] } },
+    });
+    expect(get).toHaveBeenCalledWith(`/release-storage/sync-jobs/${jobId}`, {
+      params: { project: 'heyue' }, responseReturn: 'body',
     });
   });
 
-  it('rejects malformed latest metadata returned by synchronization', async () => {
-    vi.spyOn(requestClient, 'post').mockResolvedValue({ status: 'published', latest: { tag: 'v1.0.14' } });
-    await expect(syncLatestGitHubReleaseApi('heyue', 'stable')).rejects.toThrow('latest_release_invalid');
+  it.each([
+    { jobId: 'b'.repeat(32) }, { project: 'other' }, { channel: 'beta' },
+    { status: 'unknown' }, { result: null },
+    { result: { status: 'published', latest: { ...latest, project: 'other' } } },
+    { result: { status: 'published', latest: { tag: 'v1.0.14' } } },
+  ])('拒绝无效或归属不一致的任务结果 %j', async (overrides) => {
+    vi.spyOn(requestClient, 'get').mockResolvedValue({
+      job: { ...job, result: { status: 'published', latest }, ...overrides },
+    });
+    await expect(getReleaseSyncJobApi(jobId, 'heyue', 'stable')).rejects.toThrow('release_sync_job_invalid');
   });
 });
 

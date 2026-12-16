@@ -233,7 +233,7 @@ function releaseAssetNames(value: unknown): string[] {
   });
 }
 
-function normalizeLatestGitHubRelease(response: unknown, project: string): LatestGitHubRelease {
+export function normalizeLatestGitHubRelease(response: unknown, project: string): LatestGitHubRelease {
   const payload = (response && typeof response === 'object' && 'release' in response
     ? response.release
     : response) as Partial<LatestGitHubRelease> | undefined;
@@ -309,14 +309,59 @@ export async function stageLatestReleaseApi(payload: StageLatestReleasePayload) 
   });
 }
 
-/** Discover, stage, verify, and publish a newer formal release on the server. */
+/** 后台任务的状态及终态发行信息。 */
+export interface ReleaseSyncJob {
+  jobId: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  progress: number;
+  message: string;
+  errorCode: string | null;
+  project: string;
+  channel: ReleaseChannel;
+  updatedAt: string;
+  result: (SyncLatestGitHubReleaseResult & { statusCode: number }) | null;
+}
+
+function normalizeSyncJob(
+  job: ReleaseSyncJob,
+  project: string,
+  channel: ReleaseChannel,
+  expectedId?: string,
+): ReleaseSyncJob {
+  if (
+    !job || !/^[a-f0-9]{32}$/.test(job.jobId) ||
+    (expectedId && job.jobId !== expectedId) ||
+    job.project !== project || job.channel !== channel ||
+    !['queued', 'running', 'succeeded', 'failed'].includes(job.status)
+  ) throw new Error('release_sync_job_invalid');
+  if (job.status !== 'succeeded') return job;
+  if (!job.result || !['already_published', 'current_newer', 'published'].includes(job.result.status)) {
+    throw new Error('release_sync_job_invalid');
+  }
+  try {
+    const latest = normalizeLatestGitHubRelease(job.result.latest, project);
+    if (latest.project === project) return { ...job, result: { ...job.result, latest } };
+  } catch {
+    // 已完成任务的结果损坏时终止查询，避免无限重试。
+  }
+  throw new Error('release_sync_job_invalid');
+}
+
 export async function syncLatestGitHubReleaseApi(project: string, channel: ReleaseChannel) {
-  const result = await requestClient.post<Omit<SyncLatestGitHubReleaseResult, 'latest'> & { latest: unknown }>(
+  const response = await requestClient.post<{ job: ReleaseSyncJob }>(
     '/release-storage/sync-latest',
     { project, channel },
-    { timeout: getStageRemoteTimeoutMs(), responseReturn: 'body' },
+    { timeout: 30_000, responseReturn: 'body' },
   );
-  return { ...result, latest: normalizeLatestGitHubRelease(result.latest, project) } satisfies SyncLatestGitHubReleaseResult;
+  return normalizeSyncJob(response.job, project, channel);
+}
+
+export async function getReleaseSyncJobApi(jobId: string, project: string, channel: ReleaseChannel) {
+  const response = await requestClient.get<{ job: ReleaseSyncJob }>(
+    `/release-storage/sync-jobs/${encodeURIComponent(jobId)}`,
+    { params: { project }, responseReturn: 'body' },
+  );
+  return normalizeSyncJob(response.job, project, channel, jobId);
 }
 
 export interface RollbackReleasePayload {

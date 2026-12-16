@@ -7,6 +7,7 @@ upstream; does not access service data, SMTP, AWS, or production configuration.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -81,11 +82,11 @@ for base in ("http://frontend", "https://edge"):
         assert error.code == 404
     else:
         raise AssertionError("unknown release path fell back to the SPA")
-print("PASS: trusted TLS, forged-header rejection, both download routes, HEAD, cache and SHA256")
+print("PASS: trusted TLS, forged-header rejection, mock download routes, HEAD, cache and SHA256")
 '''
 
 REAL_CLIENT = r'''
-import json, ssl, time, urllib.error, urllib.request
+import hashlib, json, os, ssl, time, urllib.error, urllib.request
 context = ssl.create_default_context(cafile="/fixtures/cert.pem")
 def post(base, extra=None):
     headers = {"Content-Type": "application/json", **(extra or {})}
@@ -110,6 +111,25 @@ for base, header in (("http://realfrontend", {}), ("http://realfrontend", {"X-Fo
 status, body = post("https://realedge", {"X-Forwarded-Proto": "http"})
 assert status == 200 and body["code"] == 0, (status, body)
 print("PASS: real Fuwu API rejects HTTP/forged headers and accepts the trusted HTTPS recovery route")
+
+# 真实 API 的内存存储由当前服务进程写入，再通过两条匿名下载路由读回。
+request = urllib.request.Request("https://realedge/api/release-storage/publish",
+    data=b'{"project":"demo","version":"0.1.0","staging_ref":"probe"}',
+    headers={"Authorization": "Bearer " + os.environ["PROBE_PUBLISH_TOKEN"], "Content-Type": "application/json"})
+with urllib.request.urlopen(request, context=context, timeout=5) as response:
+    assert response.status == 201 and json.load(response)["status"] == "published"
+for path in ("/releases/demo/v0.1.0/asset.tar.gz", "/api/downloads/demo/0.1.0/asset.tar.gz"):
+    url = "https://realedge" + path
+    with urllib.request.urlopen(url, context=context, timeout=5) as response:
+        data, headers = response.read(), response.headers
+        assert response.status == 200 and data == b"fuwu-proxy-acceptance\n"
+        assert int(headers["Content-Length"]) == len(data)
+        assert headers["X-Fuwu-SHA256"] == hashlib.sha256(data).hexdigest()
+    with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), context=context, timeout=5) as response:
+        assert response.status == 200 and response.read() == b""
+        for key in ("Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "X-Fuwu-SHA256"):
+            assert response.headers[key] == headers[key]
+print("PASS: real Fuwu API publication and anonymous GET/HEAD downloads through both routes")
 '''
 
 EDGE = r'''
@@ -187,10 +207,23 @@ def main() -> None:
                          "-v", f"{fixture}:/fixtures:ro", args.python_image, "python", "/fixtures/client.py")
             print(result.stdout.strip())
             if args.api_image:
+                probe = fixture / "staging" / "probe"
+                probe.mkdir(mode=0o700, parents=True)
+                data = b"fuwu-proxy-acceptance\n"
+                digest = hashlib.sha256(data).hexdigest()
+                (probe / "asset.tar.gz").write_bytes(data)
+                (probe / "SHA256SUMS").write_text(f"{digest}  asset.tar.gz\n")
+                (probe / "manifest.json").write_text(json.dumps({
+                    "schemaVersion": 1, "repository": "example/demo", "version": "0.1.0", "tag": "v0.1.0",
+                    "revision": "a" * 40, "releaseId": 1, "draft": False, "prerelease": False,
+                    "assets": {"python": [{"path": "asset.tar.gz", "size": len(data), "sha256": digest}]},
+                }))
+                publish_token = secrets.token_hex(32)
                 launch("realapi", args.api_image, [
                     "-e", "FUWU_HOST=0.0.0.0", "-e", "FUWU_PORT=8000",
                     "-e", "FUWU_DATABASE=/data/acceptance.sqlite3",
-                    "-e", "FUWU_STAGING_DIR=/data/staging", "-e", "FUWU_STORAGE=memory",
+                    "-e", "FUWU_STAGING_DIR=/fixtures/staging", "-e", "FUWU_STORAGE=memory",
+                    "-e", "FUWU_AUTH_TOKENS=" + json.dumps({publish_token: ["release.storage.publish"]}),
                     "-e", "FUWU_TRUST_X_FORWARDED_PROTO=1",
                     "-e", "DJANGO_SECRET_KEY=" + secrets.token_hex(32),
                 ], ["sh", "/app/scripts/start_api.sh"])
@@ -207,6 +240,7 @@ def main() -> None:
                 real_client = name + "-real-client"
                 containers.append(real_client)
                 result = run("docker", "run", "--rm", "--name", real_client, "--network", name,
+                             "-e", "PROBE_PUBLISH_TOKEN=" + publish_token,
                              "-v", f"{fixture}:/fixtures:ro", args.python_image, "python", "/fixtures/real-client.py")
                 print(result.stdout.strip())
             # Invalid entries cannot inject Nginx directives into the trust include.
