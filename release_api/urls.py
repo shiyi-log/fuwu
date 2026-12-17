@@ -20,6 +20,7 @@ urlpatterns = [
     path("api/releases", views.api_view),
     re_path(r"^api/aws-accounts(?:/[0-9a-f]{32}(?:/verify|/instances)?)?$", views.api_view),
     re_path(r"^api/aws-accounts/[0-9a-f]{32}/lightsail/(?:options|servers)$", views.api_view),
+    re_path(r"^api/installations(?:/(?:plan|[0-9a-f]{32}))?$", views.api_view),
     re_path(r"^api/deployments/(?:profiles|targets/lightsail|targets/ls-[0-9a-f]{16})$", views.api_view),
     path("api/deployments", views.api_view),
     path("api/deployments/targets", views.api_view),

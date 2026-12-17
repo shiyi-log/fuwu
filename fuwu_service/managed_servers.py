@@ -91,7 +91,8 @@ def options(key: str, region: str):
     return aws_client.creation_options(account["credentials"], region)
 
 
-def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, request_id: str) -> dict:
+def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, request_id: str,
+                  install_profiles: dict | None = None, expected_account: str | None = None) -> dict:
     if (set(body) != _CREATE_FIELDS or type(body["price"]) not in (int, float)
             or not all(isinstance(body[k], str) for k in _CREATE_FIELDS - {"price"})
             or not re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]", body["name"])
@@ -106,6 +107,8 @@ def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, req
     if not record or not record["active"]:
         raise ReleaseError("project_not_found", "项目不存在或已停用。", 404)
     account = aws_accounts._account(key)
+    if expected_account is not None and account["accountId"] != expected_account:
+        raise ReleaseError("install_plan_changed", "AWS 账号已变化，请重新预览。", 409)
     # 同一请求只允许发出一次创建操作。AWS 超时或服务中断后保留私钥，等待从实例标签确认。
     token = hashlib.sha256((account["accountId"] + ":" + body["requestId"]).encode()).hexdigest()[:32]
     registration = {**body, "accountId": account["accountId"], "actor": actor}
@@ -134,6 +137,9 @@ def create_server(service, key: str, body: Mapping[str, Any], *, actor: str, req
             raise _uncertain() from None
         _store(directory / "registration", json.dumps(registration))
         script = startup_script(_generate_key(directory), project, channel)
+        if install_profiles:
+            from .install_bootstrap import with_installer
+            script = with_installer(script, install_profiles)
         # 计费请求的审计必须在独立事务中提交，不能随另一线程的发行事务回滚。
         with _repository(service) as repo, repo.atomic():
             if aws_accounts._account(key) != account or not (repo.get_project(project) or {}).get("active"):

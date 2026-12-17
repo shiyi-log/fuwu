@@ -213,6 +213,7 @@ def creation_options(credentials: Mapping[str, str], region: str) -> dict[str, l
         }
         blueprints = [{"id": key, "name": name} for key, name in _UBUNTU.items() if key in ids]
         bundles = []
+        defaults = []
         for row in _pages(client.get_bundles, "bundles", deadline, includeInactive=False):
             key, price, platforms = _text(row, "bundleId"), row.get("price"), row.get("supportedPlatforms")
             if (not key or row.get("isActive") is not True or row.get("supportedAppCategories")
@@ -220,8 +221,18 @@ def creation_options(credentials: Mapping[str, str], region: str) -> dict[str, l
                     or row.get("publicIpv4AddressCount") != 1
                     or type(price) not in (int, float) or not math.isfinite(price) or price <= 0):
                 continue
-            bundles.append({"id": key, "name": _text(row, "name") or key, "price": price})
+            bundle = {"id": key, "name": _text(row, "name") or key, "price": price}
+            cpu, ram = row.get("cpuCount"), row.get("ramSizeInGb")
+            if (type(cpu) is int and cpu > 0 and type(ram) in (int, float) and math.isfinite(ram) and ram > 0):
+                bundle.update(cpuCount=cpu, ramSizeInGb=ram)
+                # 通用双栈系列的规格以 AWS 实时数据为准，避免误选同规格的计算优化或高频套餐。
+                if (cpu == 2 and ram == 4 and row.get("instanceType") == "medium"
+                        and re.fullmatch(r"medium_[0-9]+_[0-9]+", key)):
+                    defaults.append(bundle)
+            bundles.append(bundle)
     bundles.sort(key=lambda item: (item["price"], item["id"]))
+    if defaults:
+        min(defaults, key=lambda item: (item["price"], item["id"] != "medium_3_0", item["id"]))["isDefault"] = True
     return {"zones": zones, "blueprints": blueprints, "bundles": bundles}
 
 

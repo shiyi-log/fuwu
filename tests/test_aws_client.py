@@ -182,6 +182,37 @@ class AwsClientTests(unittest.TestCase):
             aws_client.creation_options(_KEYS, _REGION)
         self.assertEqual(exc.exception.code, "aws_response_invalid")
 
+    def test_default_bundle_uses_current_regular_dual_stack_specs_and_lowest_price(self):
+        client = self.client()
+        client.get_regions.return_value = {"regions": []}
+        client.get_blueprints.return_value = {"blueprints": []}
+        regular = {"bundleId": "medium_3_0", "name": "Medium", "instanceType": "medium",
+                   "cpuCount": 2, "ramSizeInGb": 4.0, "price": 24, "isActive": True,
+                   "supportedPlatforms": ["LINUX_UNIX"], "publicIpv4AddressCount": 1}
+
+        def defaults(*rows):
+            client.get_bundles.return_value = {"bundles": list(rows)}
+            bundles = aws_client.creation_options(_KEYS, _REGION)["bundles"]
+            return [item for item in bundles if item.get("isDefault")]
+
+        special = [
+            {**regular, "bundleId": "medium_ipv6_3_0", "publicIpv4AddressCount": 0, "price": 20},
+            {**regular, "bundleId": "c_large_1_0", "instanceType": "large", "price": 15},
+            {**regular, "bundleId": "medium_hf_1_0", "price": 14},
+            {**regular, "bundleId": "medium_4_0", "instanceType": "high_frequency", "price": 12},
+            {**regular, "bundleId": "medium_5_0", "ramSizeInGb": 8, "price": 11},
+            {**regular, "bundleId": "medium_6_0", "cpuCount": 1, "price": 10},
+            {**regular, "bundleId": "medium_7_0", "cpuCount": "2", "price": 9},
+        ]
+        self.assertEqual(defaults(*special), [])
+        alternate = {**regular, "bundleId": "medium_2_0"}
+        self.assertEqual(defaults(*special, alternate, regular), [
+            {"id": "medium_3_0", "name": "Medium", "cpuCount": 2, "ramSizeInGb": 4.0,
+             "price": 24, "isDefault": True}
+        ])
+        cheaper = {**alternate, "price": 22}
+        self.assertEqual(defaults(regular, cheaper)[0]["id"], "medium_2_0")
+
     def test_create_submits_one_dualstack_instance_and_never_retries(self):
         def reply(request):
             raw = Mock()

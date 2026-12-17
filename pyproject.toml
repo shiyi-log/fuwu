@@ -1,6 +1,6 @@
 [project]
 name = "fuwu"
-version = "0.1.8"
+version = "0.1.9"
 description = "通用发行管理服务"
 requires-python = ">=3.14"
 dependencies = [
@@ -19,10 +19,10 @@ fuwu-server = "fuwu_service.server:serve"
 package = true
 
 [tool.setuptools]
-packages = ["config", "release_api", "fuwu_service"]
+packages = ["config", "release_api", "fuwu_service", "fuwu_service.install_examples"]
 
 [tool.setuptools.package-data]
-fuwu_service = ["*.sh"]
+fuwu_service = ["*.sh", "install_examples/*.sh"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

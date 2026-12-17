@@ -23,6 +23,12 @@
 | `0.1.6` | 已发布并升级生产后台 `v0.1.6` | 2026-12-15 | 无数据库迁移，独立账号文件 | 新增 AWS 账号及实例只读查询接口 | 本地模拟 AWS，真实账号另行验收 |
 | `0.1.7` | 已发布 `v0.1.7` | 2026-12-15 | 启动时新增 SQLite 的 lightsail_targets 表 | 增加服务器创建、导入、移除和 SSH 探测，保留静态清单 | 本地回归和隔离的真实 Lightsail 实例交付 |
 | `0.1.8` | 发行标签 `v0.1.8` | 2026-12-16 | 无新增迁移，需持久化任务目录 | 同步改为 202 及任务查询，新增运行状态和公开 HEAD | 本地前后端、构建与隔离代理通过 |
+| `0.1.9` | 发行标签 `v0.1.9` | 2026-12-18 | 启动时幂等增加 `installation_jobs` 表及索引 | 增加一键安装计划、主机复用、计费确认、安装任务和受审批规则约束的目标机接收器；既有部署与发行 API 保持兼容 | 后端 359 passed、494 subtests、前端 203 passed、typecheck/build 通过；真实 Lightsail 验收与正式 CI/CD、Release 资产分别记录 |
+
+## 0.1.9 一键安装与主机复用（2026-12-18）
+
+- [发行说明](releases/0.1.9.md)列出安装计划、审批规则、接收器回执、升级备份和 API 变化。安装任务可能产生新的 AWS 计费，提交前必须确认实时套餐和月费。
+- 本地运行 `uv run --frozen pytest -q`、`uv run --frozen python manage.py check`、`makemigrations --check --dry-run` 和 `migrate --plan`。前端运行 `pnpm test:fuwu`、`pnpm --filter @vben/web-antd typecheck` 和 `pnpm --filter @vben/web-antd build`。
 
 ## 0.1.8 运行状态和后台发行同步（2026-12-16）
 

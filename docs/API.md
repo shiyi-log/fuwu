@@ -67,6 +67,10 @@
 | `GET` | `/api/deployments/profiles?project={id}&channel={channel}` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 200 |
 | `POST` | `/api/deployments/targets/lightsail` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 201 新增、200 复用 |
 | `DELETE` | `/api/deployments/targets/{targetId}?project={id}` | AWS 账号管理、发行读取、服务器部署、项目范围及安全连接 | 200 |
+| `POST` | `/api/installations/plan` | AWS 账号管理、发行读取、服务器部署和项目授权 | 200，预览复用或创建 |
+| `POST` | `/api/installations` | 同上，新建须确认计费 | 202，返回任务 |
+| `GET` | `/api/installations?project={id}` | 同上 | 200，项目安装历史 |
+| `GET` | `/api/installations/{jobId}?project={id}` | 同上 | 200 或 404 |
 | `GET` | `/api/deployments/targets?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
 | `POST` | `/api/deployments` | 发行读取、服务器部署、项目范围及安全连接 | 202 |
 | `GET` | `/api/deployments?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
@@ -345,3 +349,12 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 成功返回 202，例如 `{"name":"demo-web","region":"ap-southeast-1","status":"submitted"}`。提交成功后刷新实例列表，等待 `loginReady=true`。AWS 创建的实例会持续计费，导入、移除和部署均不负责销毁实例。
 
 同一 AWS 账号下，原操作人复用已确认提交的请求标识和相同参数，会得到原提交结果。遇到 `409 lightsail_create_uncertain` 或响应丢失，先在原账号、区域核对实例，切勿换标识重复创建。参数冲突返回 `409 lightsail_create_conflict`，选项或价格变更返回 `409 lightsail_options_changed`，请求字段错误返回 `422 lightsail_create_invalid`，受管凭据不可用返回 `503 lightsail_credentials_unavailable`。
+
+## 一键安装与主机复用
+
+使用 Bearer 会话、HTTPS 或本机直连。四个接口都检查 `aws.accounts.manage`、`release.storage.read`、`release.storage.deploy` 和项目范围。[安装准备与恢复](INSTALL_ADAPTERS.md)列出了适配器、目录和权限要求。
+
+- `POST /api/installations/plan` 接受 `accountKey, region, project, channel, version, artifact`。校验已发布制品、服务端审批、现有机器与项目占用。返回 `planId, action, instanceRef, serverName, profileName, port, healthPath`，可能附带 `notice`。预览不会创建或安装。返回 `reuse` 时指向原实例，`create` 的实例引用为空字符串。
+- `POST /api/installations` 提交前述六项、原样的 `planId, action, instanceRef, serverName` 及 32 位小写十六进制 `requestId`。新建额外需要 `zone, blueprint, bundle, price, confirmBilling`，仅接受 `ubuntu_24_04` 及布尔值 true。复用时禁止携带这些字段。后台复核套餐后才创建，校验制品、执行核准的安装器并探测本机健康状态。相同操作者用相同编号及内容重试返回原任务，不同内容返回 409 `idempotency_conflict`。
+- 提交和单条查询返回 `job`。用 `GET /api/installations/{jobId}?project={id}` 读取状态 `queued/running/succeeded/failed`、百分比、消息、失败码、服务器名及成功时的目标机本地地址。其他项目或不存在的任务返回 404 `install_not_found`。集合查询返回最近 100 条 `items`。
+- 计划变化返回 409 `install_plan_changed`，目标或新机创建冲突返回 409 `install_target_busy`，缺少费用确认返回 422 `install_billing_required`，未核准的版本或制品返回 409 `install_artifact_unsupported`。任务执行后失败请先核对云端状态。代码入口为 `fuwu_service/api.py`、`fuwu_service/installations.py`、`fuwu_service/install_receiver.py` 和 `release_api/urls.py`。

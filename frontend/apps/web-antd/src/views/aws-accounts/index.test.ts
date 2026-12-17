@@ -395,6 +395,27 @@ const serverOptions = {
 };
 
 describe('创建 Lightsail 服务器', () => {
+  it('默认选中双栈 2 核 4 GB 并展示实时价格，允许手工改选', async () => {
+    await openInstances();
+    api.getLightsailOptionsApi.mockResolvedValue({
+      ...serverOptions,
+      bundles: [...serverOptions.bundles, {
+        id: 'medium_3_0', name: 'Medium', price: 24, cpuCount: 2, ramSizeInGb: 4, isDefault: true,
+      }],
+    });
+    await click('创建服务器');
+    await flush();
+    await fill('服务器名称', 'new-host');
+    expect(field('套餐').value).toBe('medium_3_0');
+    await click('核对配置');
+    expect(host.textContent).toContain('2 核 4 GB · 24 美元/月');
+    expect(api.createLightsailServerApi).not.toHaveBeenCalled();
+    await click('返回修改');
+    await fill('套餐', 'nano');
+    await click('核对配置');
+    expect(host.textContent).toContain('套餐月费 5 美元');
+  });
+
   it('仅允许已授权启用项目，确认计费前不会提交，成功后刷新全部实例', async () => {
     await openInstances();
     api.getLightsailOptionsApi.mockResolvedValue(serverOptions);
@@ -403,6 +424,10 @@ describe('创建 Lightsail 服务器', () => {
     await flush();
     expect(api.getLightsailOptionsApi).toHaveBeenCalledExactlyOnceWith(first.id, first.region);
     expect(host.textContent).not.toContain('已停用');
+    expect(host.textContent).toContain('未找到可用的通用双栈 2 核 4 GB');
+    await fill('服务器名称', 'new-host');
+    expect(button('核对配置').disabled).toBe(true);
+    await fill('套餐', 'nano');
     await fill('服务器名称', 'bad-');
     expect(button('核对配置').disabled).toBe(true);
     await fill('服务器名称', 'web-prod');
@@ -440,6 +465,7 @@ describe('创建 Lightsail 服务器', () => {
     await click('创建服务器');
     await flush();
     await fill('服务器名称', 'web-prod');
+    await fill('套餐', 'nano');
     await click('核对配置');
     await click('确认创建并计费');
     expect(host.textContent).toContain('避免重复计费');
@@ -454,6 +480,7 @@ describe('创建 Lightsail 服务器', () => {
     });
     await click('重新加载');
     await flush();
+    await fill('套餐', 'nano');
     await click('核对配置');
     expect(host.textContent).toContain('套餐月费 6 美元');
     await click('确认创建并计费');

@@ -88,6 +88,19 @@ class SQLiteRepository:
             CREATE INDEX IF NOT EXISTS deployments_by_project ON deployment_jobs(project_id);
             CREATE UNIQUE INDEX IF NOT EXISTS deployments_active_target
                 ON deployment_jobs(target_id) WHERE status IN ('queued', 'running');
+            CREATE TABLE IF NOT EXISTS installation_jobs (
+                job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL,
+                project_id TEXT NOT NULL REFERENCES projects(id), machine TEXT NOT NULL,
+                creating_in TEXT, creation_plan TEXT UNIQUE,
+                status TEXT NOT NULL, job_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS installs_by_project ON installation_jobs(project_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS installs_per_machine_project
+                ON installation_jobs(machine,project_id) WHERE status IN ('queued','running','succeeded');
+            CREATE UNIQUE INDEX IF NOT EXISTS installs_active_region
+                ON installation_jobs(creating_in) WHERE status IN ('queued','running');
+            CREATE UNIQUE INDEX IF NOT EXISTS installs_active_machine
+                ON installation_jobs(machine) WHERE status IN ('queued','running');
             CREATE TABLE IF NOT EXISTS lightsail_targets (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
                 channel TEXT NOT NULL, account_key TEXT NOT NULL, region TEXT NOT NULL,

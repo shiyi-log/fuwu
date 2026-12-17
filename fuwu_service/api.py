@@ -54,7 +54,7 @@ def requires_generated_request_id(path: str) -> bool:
     cannot echo attacker-controlled values in the response.
     """
 
-    return path.startswith(("/api/deployments/", "/api/aws-accounts/")) or path in {
+    return path.startswith(("/api/deployments/", "/api/aws-accounts/", "/api/installations/")) or path in {
         "/api/aws-accounts",
         "/api/auth/password-reset/code",
         "/api/auth/password-reset",
@@ -64,6 +64,7 @@ def requires_generated_request_id(path: str) -> bool:
         "/api/release-storage/sync-latest",
         "/api/release-storage/stage-remote",
         "/api/deployments",
+        "/api/installations",
         "/api/system-update",
     }
 
@@ -344,6 +345,40 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 200, aws_accounts.save_account(body, account)
             elif account and not operation and method == "DELETE":
                 code, response = 200, aws_accounts.remove_account(account)
+            else:
+                raise ReleaseError("method_not_allowed", "method is not allowed", 405)
+        elif match := re.fullmatch(r"/api/installations(?:/(plan|[0-9a-f]{32}))?", path):
+            from . import installations
+
+            endpoint = match[1]
+            category, action, route = "release", "installations", "/api/installations"
+            if endpoint == "plan":
+                action, route = "installation_plan", "/api/installations/plan"
+            elif endpoint:
+                action, route = "installation", "/api/installations/{jobId}"
+            for permission in ("aws.accounts.manage", "release.storage.read", "release.storage.deploy"):
+                rbac.require(authorization, permission)
+            if not request_secure:
+                raise ReleaseError("secure_transport_required", "请通过 HTTPS 或本机直连管理安装任务。", 400)
+            if method == "POST" and endpoint in (None, "plan"):
+                if query:
+                    raise ReleaseError("invalid_query", "安装参数请通过请求体提交。", 422)
+                project_id = _allowed_project(rbac, authorization, body.get("project"))
+                channel = validate_channel(body.get("channel"))
+                scope = rbac.project_scope(authorization)
+                if endpoint == "plan":
+                    code, response = 200, installations.plan(service, body, scope=scope)
+                else:
+                    action = "install"
+                    code, response = 202, {"job": installations.queue(service, body, actor=actor, scope=scope)}
+            elif method == "GET" and endpoint != "plan":
+                if body or set(query) != {"project"}:
+                    raise ReleaseError("invalid_query", "查询安装任务时请只提供项目编号。", 422)
+                project_id = _allowed_project(rbac, authorization, query["project"])
+                if endpoint:
+                    code, response = 200, {"job": installations.list_jobs(service, project_id, endpoint)[0]}
+                else:
+                    code, response = 200, {"items": installations.list_jobs(service, project_id)}
             else:
                 raise ReleaseError("method_not_allowed", "method is not allowed", 405)
         elif match := re.fullmatch(r"/api/deployments/(profiles|targets/lightsail|targets/(ls-[0-9a-f]{16}))", path):

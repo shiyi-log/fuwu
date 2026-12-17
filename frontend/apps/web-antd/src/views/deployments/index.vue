@@ -14,6 +14,7 @@ import { listProjectsApi } from '#/api';
 
 import DeploymentForm from './DeploymentForm.vue';
 import DeploymentHistory from './DeploymentHistory.vue';
+import InstallationPanel from './InstallationPanel.vue';
 import { useDeploymentJobs } from './use-deployment-jobs';
 
 const route = useRoute();
@@ -43,6 +44,11 @@ const projectOptions = computed(() => projects.value.map((item) => ({
   value: item.id,
 })));
 const history = useDeploymentJobs(project);
+const targetRevision = shallowRef(0);
+function installed() {
+  targetRevision.value++;
+  void history.refresh();
+}
 const projectKey = computed(() => `fuwu-deploy-project:${account.value}`);
 const preselectedVersion = computed(() =>
   typeof route.query.version === 'string' ? route.query.version : '',
@@ -129,7 +135,16 @@ function selectProject(id: unknown) {
             class="mt-4" type="warning" show-icon message="部署链接缺少有效的项目、渠道或目标，请重新选择。" />
         </Card>
         <template v-if="project">
+          <InstallationPanel
+            v-if="canManageAws"
+            :key="JSON.stringify([account, project, route.query.channel, preselectedVersion])"
+            :project="project"
+            :initial-channel="route.query.channel === 'beta' ? 'beta' : 'stable'"
+            :initial-version="preselectedVersion"
+            @installed="installed"
+          />
           <DeploymentForm
+            :target-revision="targetRevision"
             :key="JSON.stringify([account, project, route.query.channel, preselectedVersion, preselectedTarget])"
             :project="project"
             :initial-channel="route.query.channel === 'beta' ? 'beta' : 'stable'"
