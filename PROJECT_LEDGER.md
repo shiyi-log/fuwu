@@ -7,7 +7,7 @@
 - 本候选把 2026-12-17 已验收的一键安装与主机复用功能整理为 Fuwu `0.1.9`，产品版本、前端版本、Compose 默认镜像、锁文件和发布说明已统一，新增安装 API 与 `FUWU_INSTALL_PROFILES` 配置记录在文档中。
 - 本地 `uv run --frozen --all-extras pytest -q` 通过 360 项和 494 个子测试，跳过 2 项真实 SMTP 测试。Django 系统检查、迁移漂移、迁移计划、`uv lock --check`、`uv build`、Python 编译、版本一致性和 `git diff --check` 通过。
 - Node.js 22.18.0 和 pnpm 10.33.0 下 `pnpm test:fuwu` 通过 203 项，web-antd 类型检查和生产构建通过；隔离代理检查因本机 Docker 默认地址池耗尽改用一次性显式子网重跑并通过，未清理其他项目网络。
-- 安装预览按执行锁核对未完成的手动部署。回归测试覆盖持锁时拒绝复用、进程中断后恢复预览且不重发。隔离数据库通过从 0.1.8 升级、重复初始化和旧版读回检查。
+- 安装预览按执行锁核对未完成的手动部署。任务中断后保留该项目在目标机上的占用，允许其他项目复用；同项目需人工核实并改选新机。专项回归 11 passed、5 subtests passed，覆盖持锁拒绝、跨项目恢复、同项目不复用和不重发。隔离数据库通过从 0.1.8 升级、重复初始化和旧版读回检查。
 - 精确提交的 CI、CD 和正式资产见 [GitHub Actions](https://github.com/shiyi-log/fuwu/actions) 与 [v0.1.9 发行页](https://github.com/shiyi-log/fuwu/releases/tag/v0.1.9)。生产升级和真实计费验收单独记录。
 
 ## 2026-12-17 真实计费实例验收与默认套餐

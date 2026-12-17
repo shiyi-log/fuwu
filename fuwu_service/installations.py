@@ -157,18 +157,25 @@ def _slots(service, scope):
             occupied.add((machine, row["project_id"]))
         # 旧手动任务与新流程共用机器。成功交付过同一项目的实例不能再作为空机初装。
         rows = repo.conn.execute(
-            "SELECT DISTINCT t.profile_id,t.project_id,d.status, "
-            "CASE WHEN d.status != 'succeeded' THEN d.job_json END AS active_job FROM lightsail_targets t "
-            "JOIN deployment_jobs d ON t.id=d.target_id WHERE d.status IN ('queued','running','succeeded')"
+            "SELECT DISTINCT t.profile_id,t.project_id,d.status,d.job_json FROM lightsail_targets t "
+            "JOIN deployment_jobs d ON t.id=d.target_id "
+            "WHERE d.status IN ('queued','running','succeeded','failed')"
         ).fetchall()
         for row in rows:
             if row["profile_id"].startswith("managed-"):
+                key = machine_key(row["profile_id"][8:])
+                if row["status"] == "failed":
+                    # 中断的远端结果未知。同项目不能因此被当作空机重新初装，但其他项目可以复用。
+                    job = json.loads(row["job_json"])
+                    if job.get("errorCode") == "deploy_worker_lost":
+                        occupied.add((key, row["project_id"]))
+                    continue
                 # 手动部署进程可能已中断。先按执行锁核实，避免其他项目一直等到有人打开部署历史。
                 if row["status"] in _ACTIVE:
-                    job = _reconcile_deployment(repo, json.loads(row["active_job"]))
+                    job = _reconcile_deployment(repo, json.loads(row["job_json"]))
                     if job["status"] == "failed":
+                        occupied.add((key, row["project_id"]))
                         continue
-                key = machine_key(row["profile_id"][8:])
                 occupied.add((key, row["project_id"]))
                 if row["status"] in _ACTIVE:
                     busy.add(key)
