@@ -220,13 +220,36 @@ class InstallationFlow(unittest.TestCase):
         self.assertEqual(self.request("tron")["action"], "reuse")
         self.create.assert_called_once()
 
-    def test_manual_deployment_cannot_run_during_installation_on_same_machine(self):
+    def manual_target(self):
         from fuwu_service import deployments
         self.finish(self.submit(self.request("heyue")))
         row = {"project": "heyue", "channel": "stable", "accountKey": self.account,
                "region": self.region, "instanceRef": self.machines[0]["instanceRef"], "profileId": "managed"}
         self.enterContext(patch.object(deployments, "load_targets", return_value=[]))
-        target = deployments.import_lightsail_target(self.service, row, actor="tester", request_id="import")["target"]
+        return deployments.import_lightsail_target(self.service, row, actor="tester", request_id="import")["target"]
+
+    def test_preview_reconciles_interrupted_manual_deployment_before_reuse(self):
+        from fuwu_service import deployments
+        target = self.manual_target()
+        body = {"project": "heyue", "channel": "stable", "version": "1.2.3",
+                "artifact": self.profiles["heyue"]["artifact"], "targetId": target["id"],
+                "requestId": secrets.token_hex(16)}
+        with patch.object(deployments._executor, "submit") as submit:
+            job = deployments.queue_deployment(self.service, body, actor="tester")
+            with submit.call_args.args[-1]:
+                with self.assertRaises(ReleaseError) as caught:
+                    self.request("tron")
+                self.assertEqual(caught.exception.code, "install_target_busy")
+            # 模拟进程退出释放锁，直接预览另一项目，不先打开原项目的部署记录。
+            self.assertEqual(self.request("tron")["action"], "reuse")
+            saved = self.service.repository.list_deployments("heyue", job["jobId"])[0]
+            self.assertEqual((saved["status"], saved["errorCode"]), ("failed", "deploy_worker_lost"))
+            submit.assert_called_once()
+        self.create.assert_called_once()
+
+    def test_manual_deployment_cannot_run_during_installation_on_same_machine(self):
+        from fuwu_service import deployments
+        target = self.manual_target()
         entered, gate = threading.Event(), threading.Event()
 
         def hold(*_, **kwargs):

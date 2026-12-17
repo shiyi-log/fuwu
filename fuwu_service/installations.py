@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import Any, Mapping
 
 from . import aws_accounts, aws_client, install_transport, managed_servers
+from .deployments import _reconcile as _reconcile_deployment
 from .deployments import _repository, _require_active
 from .errors import ReleaseError
 from .install_profiles import load_profiles
@@ -155,11 +156,18 @@ def _slots(service, scope):
                 busy.add(machine)
             occupied.add((machine, row["project_id"]))
         # 旧手动任务与新流程共用机器。成功交付过同一项目的实例不能再作为空机初装。
-        for row in repo.conn.execute(
-            "SELECT t.profile_id,t.project_id,d.status FROM lightsail_targets t "
+        rows = repo.conn.execute(
+            "SELECT DISTINCT t.profile_id,t.project_id,d.status, "
+            "CASE WHEN d.status != 'succeeded' THEN d.job_json END AS active_job FROM lightsail_targets t "
             "JOIN deployment_jobs d ON t.id=d.target_id WHERE d.status IN ('queued','running','succeeded')"
-        ):
+        ).fetchall()
+        for row in rows:
             if row["profile_id"].startswith("managed-"):
+                # 手动部署进程可能已中断。先按执行锁核实，避免其他项目一直等到有人打开部署历史。
+                if row["status"] in _ACTIVE:
+                    job = _reconcile_deployment(repo, json.loads(row["active_job"]))
+                    if job["status"] == "failed":
+                        continue
                 key = machine_key(row["profile_id"][8:])
                 occupied.add((key, row["project_id"]))
                 if row["status"] in _ACTIVE:
