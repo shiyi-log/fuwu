@@ -45,6 +45,14 @@ def _busy():
     return ReleaseError("install_target_busy", "服务器正忙，请稍后重新预览。", 409)
 
 
+def _machine_busy(token: str) -> bool:
+    try:
+        with machine_lock(token):
+            return False
+    except BlockingIOError:
+        return True
+
+
 def _validate(body: Mapping[str, Any], submit: bool):
     fields = _FIELDS
     if submit:
@@ -164,6 +172,10 @@ def _slots(service, scope):
         for row in rows:
             if row["profile_id"].startswith("managed-"):
                 key = machine_key(row["profile_id"][8:])
+                if _machine_busy(row["profile_id"][8:]):
+                    occupied.add((key, row["project_id"]))
+                    busy.add(key)
+                    continue
                 if row["status"] == "failed":
                     # 中断的远端结果未知。同项目不能因此被当作空机重新初装，但其他项目可以复用。
                     job = json.loads(row["job_json"])

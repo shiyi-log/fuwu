@@ -54,8 +54,8 @@ def load_profile(project, digest):
             or not re.fullmatch("[0-9a-f]{40}", profile["revision"])
             or type(profile["size"]) is not int or not 0 < profile["size"] < 2**63
             or type(profile["port"]) is not int or not 1 <= profile["port"] <= 65535
-            or not re.fullmatch(r"/[A-Za-z0-9_./-]*", profile["healthPath"])
-            or ".." in profile["healthPath"]
+            or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*", profile["healthPath"])
+            or ".." in profile["healthPath"] or "//" in profile["healthPath"]
             or not re.fullmatch(re.escape(str(ROOT_BASE)) + r"/[a-zA-Z0-9][a-zA-Z0-9._-]*", profile["root"])
             or ".." in Path(profile["root"]).name or not profile["install"].strip()):
         raise ValueError
@@ -133,7 +133,8 @@ def run_script(script, artifact, profile, lock, timeout):
             try:
                 return process.wait(timeout=timeout) == 0
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
     except OSError:
         pass
     return False

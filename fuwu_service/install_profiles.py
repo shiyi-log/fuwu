@@ -64,7 +64,8 @@ def _profile(project: str, row: dict, directory: Path) -> dict[str, Any]:
             or type(row["port"]) is not int or not 1 <= row["port"] <= 65535
             or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
             or not re.fullmatch(r"/opt/[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}", row["root"]) or ".." in row["root"]
-            or not re.fullmatch(r"/[a-zA-Z0-9_./-]*", row["healthPath"]) or ".." in row["healthPath"]):
+            or not re.fullmatch(r"/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]*", row["healthPath"])
+            or ".." in row["healthPath"] or "//" in row["healthPath"]):
         raise ValueError
     version = validate_version(row["version"])
     validate_channel(row["channel"])

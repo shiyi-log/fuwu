@@ -114,6 +114,7 @@ class InstallProfileTests(unittest.TestCase):
             ("install", "../install.sh"), ("rollback", "/tmp/install.sh"), ("rollback", "tron.sh"),
             ("sha256", "g" * 64), ("revision", "x"), ("size", True), ("port", False),
             ("root", "/opt/demo/subdir"), ("artifact", "../demo"), ("healthPath", "/../wrong"),
+            ("healthPath", "//wrong"), ("healthPath", "/a//b"),
             ("healthPath", "https://example.invalid"), ("channel", "unknown"), ("version", "01.0.0"),
             ("name", []), ("repository", False), ("install", "python-web.sh"), ("unexpected", 42),
         ):
