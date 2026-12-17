@@ -10,6 +10,8 @@ import { Alert, Button, Form, Input, Modal, Select } from 'ant-design-vue';
 import { createLightsailServerApi, getLightsailOptionsApi, listProjectsApi } from '#/api';
 import { awsErrorText } from '#/api/aws-errors';
 
+import { bundleOption, defaultBundle } from './lightsail-bundles';
+
 type Selection = Omit<LightsailServerRequest, 'requestId'>;
 
 const props = defineProps<{ account: AwsAccount; region: string }>();
@@ -37,9 +39,7 @@ const zoneOptions = computed(() => options.value?.zones.map((value) => ({ value,
 const blueprintOptions = computed(() => options.value?.blueprints.map((item) => ({
   value: item.id, label: label(item),
 })));
-const bundleOptions = computed(() => options.value?.bundles.map((item) => ({
-  value: item.id, label: `${label(item)} · ${item.price} 美元/月`,
-})));
+const bundleOptions = computed(() => options.value?.bundles.map(bundleOption));
 const validName = computed(() => /^[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/.test(name.value.trim()));
 const selection = computed<Selection | undefined>(() => {
   const plan = options.value?.bundles.find((item) => item.id === bundle.value);
@@ -76,7 +76,7 @@ async function load() {
     project.value = projects.value.length === 1 ? projects.value[0]?.id : undefined;
     zone.value = result.zones.length === 1 ? result.zones[0] : undefined;
     blueprint.value = result.blueprints.length === 1 ? result.blueprints[0]?.id : undefined;
-    bundle.value = result.bundles.length === 1 ? result.bundles[0]?.id : undefined;
+    bundle.value = defaultBundle(result.bundles);
   } catch (cause) {
     error.value = awsErrorText(cause, '项目或服务器配置读取失败，请重新加载。');
   } finally {
@@ -148,6 +148,7 @@ async function submit() {
         </Form.Item>
       </div>
       <Form.Item required label="套餐">
+        <p v-if="!bundle" class="mb-2 text-sm">未找到可用的通用双栈 2 核 4 GB 套餐，请手动选择。</p>
         <Select v-model:value="bundle" aria-label="套餐" placeholder="选择套餐并核对月费" :options="bundleOptions" />
       </Form.Item>
     </Form>

@@ -32,10 +32,19 @@ export interface LightsailInstance {
   bundleId: string;
 }
 
+export interface LightsailBundle {
+  id: string;
+  name: string;
+  price: number;
+  cpuCount?: number;
+  ramSizeInGb?: number;
+  isDefault?: boolean;
+}
+
 export interface LightsailServerOptions {
   zones: string[];
   blueprints: { id: string; name: string }[];
-  bundles: { id: string; name: string; price: number }[];
+  bundles: LightsailBundle[];
 }
 
 export interface LightsailServerRequest {
@@ -137,7 +146,13 @@ export async function getLightsailOptionsApi(id: string, region: string) {
     [...data.blueprints, ...data.bundles].some((item) =>
       !item || typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' || !item.name,
     ) ||
-    data.bundles.some((item) => !Number.isFinite(item.price) || item.price <= 0)
+    data.bundles.some((item) =>
+      !Number.isFinite(item.price) || item.price <= 0 ||
+      (item.cpuCount !== undefined && (!Number.isSafeInteger(item.cpuCount) || item.cpuCount <= 0)) ||
+      (item.ramSizeInGb !== undefined && (!Number.isFinite(item.ramSizeInGb) || item.ramSizeInGb <= 0)) ||
+      (item.isDefault !== undefined && typeof item.isDefault !== 'boolean') ||
+      (item.isDefault && (item.cpuCount !== 2 || item.ramSizeInGb !== 4)),
+    ) || data.bundles.filter((item) => item.isDefault).length > 1
   ) throw new Error('aws_response_invalid');
   return data;
 }

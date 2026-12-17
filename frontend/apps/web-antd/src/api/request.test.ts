@@ -55,3 +55,14 @@ describe('发行请求的错误提示', () => {
     expect(notifyError).not.toHaveBeenCalled();
   });
 });
+
+describe('一键安装请求的错误提示', () => {
+  it('轮询失败交给对应项目展示，避免重复弹窗', async () => {
+    rejectRequest(409, 'install_plan_changed');
+    await expect(requestClient.get('/installations')).rejects.toMatchObject({
+      serverCode: 'install_plan_changed',
+      status: 409,
+    });
+    expect(notifyError).not.toHaveBeenCalled();
+  });
+});

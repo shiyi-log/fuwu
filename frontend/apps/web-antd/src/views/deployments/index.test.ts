@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeploymentsPage from './index.vue';
 
 const api = vi.hoisted(() => ({
+  getAwsAccountsApi: vi.fn(),
+  getLightsailOptionsApi: vi.fn(),
+  getInstallationsApi: vi.fn(),
+  planInstallationApi: vi.fn(),
+  createInstallationApi: vi.fn(),
   getDeploymentTargetsApi: vi.fn(),
   getDeploymentsApi: vi.fn(),
   createDeploymentApi: vi.fn(),
@@ -149,6 +154,7 @@ beforeEach(() => {
   api.getReleaseListApi.mockResolvedValue([release, { ...release, version: '0.1.1', status: 'draft' }]);
   api.getDeploymentTargetsApi.mockResolvedValue(targetList(target, { ...target, channel: 'beta', id: 'preview' }));
   api.getDeploymentsApi.mockResolvedValue([]);
+  api.getInstallationsApi.mockResolvedValue([]);
   api.createDeploymentApi.mockResolvedValue(job);
 });
 afterEach(() => {
@@ -471,5 +477,182 @@ describe('服务器部署', () => {
     await flush(6000);
     expect(api.getDeploymentsApi).toHaveBeenCalledTimes(3);
     expect(host.textContent).not.toContain('新加坡节点');
+  });
+});
+
+describe('一键安装', () => {
+  const aws = { id: 'aws1', name: '演示账号', accountId: '123456789012', region: 'ap-southeast-1' };
+  const selection = {
+    project: 'demo', region: aws.region, accountKey: aws.id,
+    channel: release.channel, version: release.version, artifact: pkg.name,
+  };
+  const reuse = {
+    planId: 'f'.repeat(64), action: 'reuse', serverName: 'sg-01', instanceRef: 'c'.repeat(64),
+    profileName: '站点安装', port: 8080, healthPath: '/health',
+  };
+  const create = { ...reuse, action: 'create', instanceRef: '', serverName: 'demo-02' };
+  const installation = { ...job, ...reuse, region: aws.region };
+
+  beforeEach(() => {
+    permissions.value = [...permissions.value, 'aws.accounts.manage'];
+    api.getAwsAccountsApi.mockResolvedValue({ items: [aws], regions: [aws.region, 'us-east-1'] });
+    api.getReleaseListApi.mockResolvedValue([{ ...release, latest: true }]);
+    api.getLightsailOptionsApi.mockResolvedValue({
+      zones: ['ap-southeast-1a'], blueprints: [
+        { id: 'ubuntu_22_04', name: 'Ubuntu 22.04' }, { id: 'ubuntu_24_04', name: 'Ubuntu 24.04' },
+      ],
+      bundles: [{ id: 'small', name: '小型', price: 7 }, { id: 'medium', name: '中型', price: 12 }],
+    });
+    api.planInstallationApi.mockResolvedValue(reuse);
+    api.createInstallationApi.mockResolvedValue(installation);
+  });
+
+  async function openPlan() {
+    await mount();
+    button('一键安装').click();
+    await flush();
+    button('查看安装计划').click();
+    await flush();
+  }
+
+  it('优先复用，不查询套餐，不发计费参数，确认一次后轮询并刷新部署目标', async () => {
+    await openPlan();
+    expect(api.planInstallationApi).toHaveBeenCalledExactlyOnceWith(selection);
+    expect(api.getLightsailOptionsApi).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('不会自动新建');
+    expect(host.textContent).toContain(reuse.serverName);
+    expect(host.textContent).not.toContain('美元');
+    expect(api.createInstallationApi).not.toHaveBeenCalled();
+    button('确认复用并安装').click();
+    button('确认复用并安装').click();
+    await flush();
+    expect(api.createInstallationApi).toHaveBeenCalledExactlyOnceWith({
+      ...selection, planId: reuse.planId, action: 'reuse', instanceRef: reuse.instanceRef, serverName: reuse.serverName,
+      requestId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+    expect(host.textContent).toContain('等待安装');
+    api.getInstallationsApi.mockResolvedValueOnce([{ ...installation, status: 'running', progress: 55 }])
+      .mockResolvedValueOnce([{
+        ...installation, status: 'succeeded', message: '健康检查通过', progress: 100,
+        accessUrl: 'http://127.0.0.1:8080',
+      }]);
+    await flush(2000);
+    expect(host.textContent).toContain('安装中');
+    expect(host.querySelector('progress')?.value).toBe(55);
+    await flush(2000);
+    expect(host.textContent).toContain('健康检查通过');
+    expect(host.textContent).toContain('http://127.0.0.1:8080');
+    expect(host.querySelector('a[href^="http://127.0.0.1"]')).toBeNull();
+    expect(api.getDeploymentTargetsApi).toHaveBeenCalledTimes(2);
+    await flush(4000);
+    expect(api.getInstallationsApi).toHaveBeenCalledTimes(3);
+  });
+
+  it('新建时默认选中 2 核 4 GB，确认计费后才按预览价格提交', async () => {
+    api.planInstallationApi.mockResolvedValue(create);
+    api.getLightsailOptionsApi.mockResolvedValue({
+      zones: ['ap-southeast-1a'], blueprints: [{ id: 'ubuntu_24_04', name: 'Ubuntu 24.04' }],
+      bundles: [
+        { id: 'nano', name: '小型', price: 5 },
+        { id: 'medium_3_0', name: 'Medium', price: 24, isDefault: true, cpuCount: 2, ramSizeInGb: 4 },
+      ],
+    });
+    await openPlan();
+    expect(select('安装套餐').value).toBe('medium_3_0');
+    expect(host.textContent).toContain('2 核 4 GB · 24 美元/月');
+    expect(host.textContent).toContain('套餐月费 24 美元');
+    expect(api.createInstallationApi).not.toHaveBeenCalled();
+    button('确认创建、计费并安装').click();
+    await flush();
+    expect(api.createInstallationApi).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      bundle: 'medium_3_0', price: 24, confirmBilling: true,
+    }));
+  });
+
+  it('新实例必须选择套餐并确认月费，超时重试复用服务器名称和原始请求编号', async () => {
+    api.planInstallationApi.mockResolvedValue(create);
+    api.createInstallationApi.mockRejectedValueOnce(new Error('敏感错误'))
+      .mockResolvedValueOnce({ ...installation, ...create });
+    await openPlan();
+    expect(api.getLightsailOptionsApi).toHaveBeenCalledExactlyOnceWith(aws.id, aws.region);
+    expect(select('安装镜像').textContent).not.toContain('Ubuntu 22.04');
+    expect(host.textContent).toContain('未找到可用的通用双栈 2 核 4 GB');
+    expect(button('确认创建、计费并安装').disabled).toBe(true);
+    await choose('安装套餐', 'small');
+    expect(host.textContent).toContain('套餐月费 7 美元');
+    expect(api.createInstallationApi).not.toHaveBeenCalled();
+    button('确认创建、计费并安装').click();
+    button('确认创建、计费并安装').click();
+    await flush();
+    expect(api.createInstallationApi).toHaveBeenCalledExactlyOnceWith({
+      ...selection, planId: create.planId, action: 'create', serverName: create.serverName, instanceRef: '', zone: 'ap-southeast-1a',
+      blueprint: 'ubuntu_24_04', bundle: 'small', price: 7, confirmBilling: true,
+      requestId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+    expect(host.textContent).not.toContain('敏感错误');
+    expect(api.getInstallationsApi).toHaveBeenCalledTimes(2);
+    button('按原请求重试').click();
+    await flush();
+    expect(api.createInstallationApi.mock.calls[1]).toEqual(api.createInstallationApi.mock.calls[0]);
+    expect(api.planInstallationApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('计划过期时要求重新核对，不自动把复用任务改为计费创建', async () => {
+    api.createInstallationApi.mockRejectedValueOnce({ status: 409, serverCode: 'install_plan_changed' });
+    await openPlan();
+    button('确认复用并安装').click();
+    await flush();
+    expect(api.planInstallationApi).toHaveBeenCalledTimes(1);
+    expect(api.createInstallationApi).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('重新获取安装计划');
+    expect(host.textContent).toContain('查看安装计划');
+    expect(api.getLightsailOptionsApi).not.toHaveBeenCalled();
+  });
+
+  it('弹窗返回时可以更换账号区域和版本，切换项目后丢弃上一次查询', async () => {
+    await openPlan();
+    button('返回修改').click();
+    await flush();
+    await choose('安装区域', 'us-east-1');
+    let resolve!: (value: unknown) => void;
+    api.planInstallationApi.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    button('查看安装计划').click();
+    await flush();
+    expect(api.planInstallationApi).toHaveBeenLastCalledWith({ ...selection, region: 'us-east-1' });
+    await choose('项目', 'other');
+    resolve(create);
+    await flush();
+    expect(host.querySelector('section')).toBeNull();
+    expect(api.getLightsailOptionsApi).not.toHaveBeenCalled();
+    expect(api.createInstallationApi).not.toHaveBeenCalled();
+  });
+
+  it('重新进入页面恢复任务，安装失败提示核对计费，撤权后移除记录和入口', async () => {
+    api.getInstallationsApi.mockResolvedValueOnce([{ ...installation, ...create, status: 'running' }])
+      .mockResolvedValueOnce([{ ...installation, ...create, status: 'failed', message: '健康检查失败' }]);
+    await mount();
+    expect(host.textContent).toContain('安装中');
+    await flush(2000);
+    expect(host.textContent).toContain('健康检查失败');
+    expect(host.textContent).toContain('核实 AWS 实例及计费状态');
+    permissions.value = ['release.storage.deploy', 'release.storage.read'];
+    await flush(3000);
+    expect(host.textContent).not.toContain('一键安装');
+    expect(host.textContent).not.toContain('健康检查失败');
+    expect(api.getInstallationsApi).toHaveBeenCalledTimes(2);
+  });
+
+  it('需要发行读取、部署和 AWS 管理权限，记录加载失败时关闭安装入口', async () => {
+    permissions.value = ['release.storage.read', 'aws.accounts.manage'];
+    await mount();
+    expect(host.textContent).not.toContain('一键安装');
+    expect(api.getInstallationsApi).not.toHaveBeenCalled();
+    api.getInstallationsApi.mockRejectedValueOnce(new Error());
+    permissions.value = [...permissions.value, 'release.storage.deploy'];
+    await flush();
+    expect(button('一键安装').disabled).toBe(true);
+    button('刷新安装记录').click();
+    await flush();
+    expect(button('一键安装').disabled).toBe(false);
   });
 });

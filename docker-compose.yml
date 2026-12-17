@@ -1,6 +1,6 @@
 services:
   api:
-    image: fuwu-api:${FUWU_IMAGE_TAG:-0.1.8}
+    image: fuwu-api:${FUWU_IMAGE_TAG:-0.1.9}
     build:
       context: .
       dockerfile: Dockerfile
@@ -13,6 +13,7 @@ services:
       FUWU_STAGING_DIR: /data/staging
       FUWU_RELEASE_SYNC_DIR: /data/release-sync
       FUWU_DEPLOY_TARGETS_FILE: /run/secrets/deploy/targets.json
+      FUWU_INSTALL_PROFILES: /run/secrets/install-profiles.json
       FUWU_AWS_ACCOUNTS_DIR: /data/aws-accounts
       AWS_CREDENTIALS_FILE: /run/secrets/aws_credentials
       FUWU_STORAGE: ${FUWU_STORAGE:-memory}
@@ -52,7 +53,7 @@ services:
       retries: 10
 
   frontend:
-    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.1.8}
+    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.1.9}
     build:
       context: ./frontend
       dockerfile: Dockerfile

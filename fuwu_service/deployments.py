@@ -7,12 +7,12 @@ import re
 import secrets
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from typing import Any, BinaryIO, Mapping
 
 from . import aws_accounts, managed_servers
 from .errors import ReleaseError
-from .job_locks import acquire_job_lock
+from .job_locks import acquire_job_lock, machine_lock
 from .projects import validate_project_id
 from .release_service import ReleaseService
 from .repository import SQLiteRepository
@@ -280,7 +280,10 @@ def queue_deployment(service: ReleaseService, body: Mapping[str, Any], *, actor:
             target, imported = _target(repo, fields)
             artifact = _artifact(service, fields)
             try:
-                worker_lock = _target_lock(target.id)
+                worker_lock = ExitStack()
+                worker_lock.enter_context(_target_lock(target.id))
+                if imported and imported["profileId"].startswith("managed-"):
+                    worker_lock.enter_context(machine_lock(imported["profileId"][8:]))
             except BlockingIOError:
                 raise ReleaseError("deploy_target_busy", "deployment target is busy", 409) from None
             previous = repo.active_deployment(target.id)
@@ -339,7 +342,7 @@ def _stage(service: ReleaseService, job: dict[str, Any], destination: BinaryIO) 
 
 
 def _run(service: ReleaseService, job: dict[str, Any], target: DeployTarget,
-         imported: dict[str, str] | None, worker_lock: BinaryIO) -> None:
+         imported: dict[str, str] | None, worker_lock: ExitStack) -> None:
     with worker_lock:
         try:
             job.update(status="running", progress=10, message="正在校验发行清单并下载制品", updatedAt=now_iso())

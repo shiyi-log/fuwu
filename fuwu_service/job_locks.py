@@ -1,6 +1,7 @@
 """发行同步与服务器部署使用同一个持久化目录，按任务类型分别加锁。"""
 
 import fcntl
+import hashlib
 import os
 import stat
 from typing import BinaryIO
@@ -30,3 +31,12 @@ def acquire_job_lock(name: str = "jobs.lock", *, blocking: bool = True) -> Binar
         handle.close()
         raise
     return handle
+
+
+def machine_key(token: str) -> str:
+    """使用稳定的托管实例绑定，导入目标、渠道或项目的变化不影响机器锁。"""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def machine_lock(token: str) -> BinaryIO:
+    return acquire_job_lock("machine-" + machine_key(token) + ".lock", blocking=False)

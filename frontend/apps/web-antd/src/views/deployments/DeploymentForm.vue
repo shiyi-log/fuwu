@@ -11,11 +11,14 @@ import {
   createDeploymentApi, getDeploymentTargetsApi, getReleaseListApi, removeDeploymentTargetApi,
 } from '#/api';
 
+import { deployableArtifacts, deploymentRequestId, publishedVersions, secure } from './deployment-options';
+
 const props = defineProps<{
   project: string;
   initialChannel: string;
   initialVersion: string;
   initialTargetId: string;
+  targetRevision: number;
   canManageAws: boolean;
   activeTargets: Set<string>;
   historyReady: boolean;
@@ -37,8 +40,6 @@ const removal = computed(() => confirmation.value === 'deploy' ? undefined : con
 const notice = shallowRef('');
 const removed = shallowRef('');
 const reload = shallowRef(0);
-const secure = window.location.protocol === 'https:' ||
-  ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 let disposed = false;
 onScopeDispose(() => { disposed = true; });
 
@@ -47,11 +48,7 @@ const versionOptions = computed(() => releases.value.map((item) => ({
   value: item.version,
 })));
 const release = computed(() => releases.value.find((item) => item.version === version.value));
-const artifacts = computed(() => (release.value?.artifacts ?? []).filter((item) =>
-  /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,254}$/.test(item.name) &&
-  !['SHA256SUMS', 'manifest.json'].includes(item.name) &&
-  Number.isSafeInteger(item.size) && item.size > 0 && /^[a-f0-9]{64}$/.test(item.sha256),
-));
+const artifacts = computed(() => deployableArtifacts(release.value));
 const artifactOptions = computed(() => artifacts.value.map((item) => ({
   label: item.name, value: item.name,
 })));
@@ -84,7 +81,7 @@ watch(() => props.canManageAws, (allowed) => {
   if (!allowed && removal.value) confirmation.value = undefined;
 });
 
-watch([channel, reload], async ([selected], previous, onCleanup) => {
+watch([channel, reload, () => props.targetRevision], async ([selected], previous, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
   loading.value = true;
@@ -105,10 +102,7 @@ watch([channel, reload], async ([selected], previous, onCleanup) => {
       getDeploymentTargetsApi(props.project),
     ]);
     if (!current) return;
-    releases.value = versions.filter((item) =>
-      (item.project_id ?? item.project) === props.project &&
-      item.status === 'published' && item.channel === selected,
-    );
+    releases.value = publishedVersions(versions, props.project, selected);
     targets.value = servers.items.filter((item) => item.project === props.project);
     unavailable.value = servers.unavailable.filter((item) =>
       item.project === props.project && item.channel === selected,
@@ -133,11 +127,6 @@ watch([version, artifacts], ([selected, items], [previous]) => {
   artifactName.value = items.length === 1 ? items[0]?.name : undefined;
 });
 
-function requestId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 // 响应丢失时复用同一次部署的幂等键，重试仍需操作员重新确认。
 const pending = new Map<string, string>();
 
@@ -152,7 +141,7 @@ async function submit() {
     targetId: target.value.id,
   };
   const key = JSON.stringify(selection);
-  const id = pending.get(key) || requestId();
+  const id = pending.get(key) || deploymentRequestId();
   pending.set(key, id);
   submitting.value = true;
   notice.value = '';

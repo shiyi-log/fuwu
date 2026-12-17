@@ -6,15 +6,14 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { getDeploymentsApi } from '#/api';
 
-export function useDeploymentJobs(project: Readonly<Ref<string>>) {
-  const jobs = shallowRef<DeploymentJob[]>([]);
+export function useJobHistory<Job extends Pick<DeploymentJob, 'jobId' | 'project' | 'status'>>(
+  project: Readonly<Ref<string>>,
+  list: (project: string) => Promise<Job[]>,
+) {
+  const jobs = shallowRef<Job[]>([]);
   const loading = shallowRef(false);
   const failed = shallowRef(false);
-  const activeTargets = computed(() => new Set(
-    jobs.value
-      .filter((job) => job.status === 'queued' || job.status === 'running')
-      .map((job) => job.targetId),
-  ));
+  const active = computed(() => jobs.value.filter((job) => job.status === 'queued' || job.status === 'running'));
 
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -25,7 +24,7 @@ export function useDeploymentJobs(project: Readonly<Ref<string>>) {
   }
 
   function schedule() {
-    if (activeTargets.value.size) {
+    if (active.value.length) {
       timer = setTimeout(() => void load(true), 2000);
     }
   }
@@ -36,7 +35,7 @@ export function useDeploymentJobs(project: Readonly<Ref<string>>) {
     const current = revision;
     loading.value = !background;
     try {
-      const items = await getDeploymentsApi(project.value);
+      const items = await list(project.value);
       if (current !== revision) return;
       jobs.value = items;
       failed.value = false;
@@ -48,7 +47,7 @@ export function useDeploymentJobs(project: Readonly<Ref<string>>) {
     }
   }
 
-  function track(job: DeploymentJob) {
+  function track(job: Job) {
     if (job.project !== project.value) return;
     // 新提交的任务可能还不在上一次列表请求的快照中。
     invalidate();
@@ -66,5 +65,11 @@ export function useDeploymentJobs(project: Readonly<Ref<string>>) {
   }, { immediate: true, flush: 'sync' });
   onScopeDispose(invalidate);
 
-  return { activeTargets, failed, jobs, loading, refresh: () => load(), track };
+  return { active, failed, jobs, loading, refresh: () => load(), track };
+}
+
+export function useDeploymentJobs(project: Readonly<Ref<string>>) {
+  const history = useJobHistory(project, getDeploymentsApi);
+  const activeTargets = computed(() => new Set(history.active.value.map((job) => job.targetId)));
+  return { ...history, activeTargets };
 }

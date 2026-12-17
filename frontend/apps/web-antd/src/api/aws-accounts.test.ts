@@ -99,6 +99,22 @@ describe('AWS 账号接口', () => {
     expect(JSON.stringify(error)).not.toContain('raw-secret');
   });
 
+  it('默认套餐必须是唯一且经验证的 2 核 4 GB 规格', async () => {
+    const plan = { id: 'medium_3_0', name: 'Medium', price: 24, cpuCount: 2, ramSizeInGb: 4, isDefault: true };
+    const options = { zones: ['us-east-1a'], blueprints: [{ id: 'ubuntu', name: 'Ubuntu' }], bundles: [plan] };
+    client.get.mockResolvedValueOnce(options);
+    await expect(getLightsailOptionsApi('123', 'us-east-1')).resolves.toEqual(options);
+    for (const bundles of [
+      [plan, { ...plan, id: 'medium_4_0' }],
+      [{ ...plan, ramSizeInGb: 8 }],
+      [{ ...plan, cpuCount: '2' }],
+      [{ ...plan, isDefault: 'true' }],
+    ]) {
+      client.get.mockResolvedValueOnce({ ...options, bundles });
+      await expect(getLightsailOptionsApi('123', 'us-east-1')).rejects.toThrow('aws_response_invalid');
+    }
+  });
+
   it('创建服务器只提交已确认的选项和请求标识，拒绝无效月费和错误的返回身份', async () => {
     const request = {
       region: 'us-east-1', project: 'demo', channel: 'stable', name: 'web',

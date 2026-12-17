@@ -94,9 +94,9 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
         // 会话过期由统一认证流程处理。
         return;
       }
-      // AWS 页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
+      // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       const { method, url = '' } = error?.config ?? {};
-      if (/^\/aws-accounts(?:\/|$)/.test(url) ||
+      if (/^\/(?:aws-accounts|installations)(?:\/|$)/.test(url) ||
         url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
       // 发行页在对应项目卡片内展示错误，轮询重试期间也不重复弹窗。
       if (
