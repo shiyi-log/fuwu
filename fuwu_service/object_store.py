@@ -20,6 +20,13 @@ from .errors import ReleaseError
 from .validation import UTC, now_iso, safe_digest
 
 
+S3_BLOCKED_REGIONS = frozenset({"cn-north-1", "cn-northwest-1"})
+
+
+def is_s3_region_blocked(region: object) -> bool:
+    return isinstance(region, str) and (region in S3_BLOCKED_REGIONS or region.startswith("cn-"))
+
+
 class ObjectStore(Protocol):
     def put_object(self, key: str, body: bytes, *, content_type: str = "application/octet-stream", sha256: str | None = None, cache_control: str | None = None, if_none_match: bool = False, if_match: str | None = None) -> dict[str, Any]: ...
     def head_object(self, key: str) -> dict[str, Any]: ...
@@ -155,6 +162,8 @@ class S3ObjectStore:
     def __init__(self, bucket: str, region: str = "us-east-1", endpoint: str | None = None, credentials: AwsCredentials | None = None, *, public_reads: bool = True, timeout: float = 20.0):
         if not bucket or not re.fullmatch(r"[A-Za-z0-9.-]{3,63}", bucket):
             raise ValueError("invalid bucket")
+        if is_s3_region_blocked(region):
+            raise ReleaseError("invalid_storage_config", "the selected S3 region is unavailable", 422)
         self.bucket = bucket
         self.region = region
         self.endpoint = (endpoint or f"https://s3.{region}.amazonaws.com").rstrip("/")
