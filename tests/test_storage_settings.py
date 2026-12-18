@@ -155,12 +155,29 @@ class ManagedStorageSettingsTests(unittest.TestCase):
         result = validate_storage_settings({**self.body, "endpoint": allowed}, allowed_endpoints=allowed)
         self.assertEqual(result["endpoint"], allowed)
 
-        for region in ("cn-north-1", "cn-northwest-1"):
+        for region in ("cn-north-1", "cn-northwest-1", " CN-FUTURE-1 "):
             with self.subTest(region=region):
                 for endpoint in ("", f"https://s3.{region}.amazonaws.com.cn"):
                     with self.assertRaises(ReleaseError) as invalid:
                         validate_storage_settings({**self.body, "region": region, "endpoint": endpoint})
                     self.assertEqual(invalid.exception.code, "invalid_storage_settings")
+
+        for endpoint in (
+            "https://s3.cn-north-1.amazonaws.com.cn",
+            "https://s3.cn-future-1.api.aws",
+            "https://S3.CN-NORTHWEST-1.AMAZONAWS.COM.",
+        ):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(ReleaseError) as invalid:
+                    validate_storage_settings({**self.body, "endpoint": endpoint})
+                self.assertEqual(invalid.exception.code, "invalid_storage_settings")
+
+        ordinary_bucket_endpoint = "https://cn-logs.s3.us-east-1.amazonaws.com"
+        self.assertEqual(
+            validate_storage_settings({**self.body, "endpoint": ordinary_bucket_endpoint},
+                                      allowed_endpoints=ordinary_bucket_endpoint)["endpoint"],
+            ordinary_bucket_endpoint,
+        )
 
     def test_s3_driver_rejects_china_regions_before_building_a_request(self):
         for region in ("cn-north-1", "cn-northwest-1"):

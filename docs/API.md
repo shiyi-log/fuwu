@@ -296,7 +296,9 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 对象存储目标和凭据通过 `PATCH /api/settings/storage` 更新。请求必须通过 HTTPS 或 localhost 页面发送，并由具有 `settings.manage` 权限的超级管理员执行。请求字段为 `bucket`、`region`、`endpoint`、`prefix`、`accessKeyId`、`secretAccessKey` 和可选 `sessionToken`。响应只返回 `credentialsConfigured`、`credentialSource`、末四位 `accessKeyHint` 以及 `secretAccessKeyConfigured`、`sessionTokenConfigured` 这些状态或脱敏字段，真实凭据永不回显。凭据只保存到 root 所有、权限为 `0600` 的服务端文件；数据库只存储非敏感目标配置。
 
-使用 AWS S3 时将 `endpoint` 留空，服务端根据 `region` 生成区域地址，例如 `https://s3.ap-southeast-1.amazonaws.com`。桶名只填在 `bucket` 中。AWS 中国区对象存储暂不支持，所有以 `cn-` 开头的区域会在生成 Endpoint 前返回 `422 invalid_storage_settings`。自定义 Endpoint 必须是管理员预先允许的 HTTPS 地址。格式不符合要求时返回 `422 invalid_storage_settings`。
+使用 AWS S3 时将 `endpoint` 留空，服务端根据 `region` 生成区域地址，例如 `https://s3.ap-southeast-1.amazonaws.com`。桶名只填在 `bucket` 中。自定义 Endpoint 必须是管理员预先允许的 HTTPS 地址。
+
+对象存储不支持 AWS 中国区。判断区域是否以 `cn-` 开头时忽略大小写和首尾空白。即使填写其他区域，显式指定 AWS 中国区 Endpoint 也会被拒绝，包括已加入允许列表的地址。区域或地址不符合要求时，接口在写入配置、凭据或发送 S3 请求前返回 `422 invalid_storage_settings`。
 
 具有 `settings.manage` 权限的账号通过 `GET /api/settings` 可读取 `storage.destinationLocked`。只要已有发行记录或版本指针，所有项目共用的存储目标就会锁定。保存时服务端在写锁内重新检查，变更目标返回 `409 storage_destination_locked`，原 S3 目标仍可轮换凭据。如果此时 `readOnly.provider` 为 `MemoryObjectStore`，请在重启前备份发行文件、清单和指针，迁移并校验后再切换存储。设置页不会自动迁移历史对象。
 
