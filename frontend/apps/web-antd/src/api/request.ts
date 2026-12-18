@@ -96,6 +96,8 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       }
       // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       const { method, url = '' } = error?.config ?? {};
+      // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
+      if (url === '/settings/storage') return;
       if (/^\/(?:aws-accounts|installations)(?:\/|$)/.test(url) ||
         url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
       // 发行页在对应项目卡片内展示错误，轮询重试期间也不重复弹窗。

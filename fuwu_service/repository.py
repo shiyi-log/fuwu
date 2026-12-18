@@ -209,6 +209,13 @@ class SQLiteRepository:
         row = self.conn.execute("SELECT * FROM latest WHERE project_id=? AND channel=?", (project_id, channel)).fetchone()
         return dict(row) if row else None
 
+    def has_releases_or_pointers(self) -> bool:
+        """存储目标全局共用，只检查是否有记录，不加载各项目的发行清单。"""
+        row = self.conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM releases) OR EXISTS(SELECT 1 FROM latest)"
+        ).fetchone()
+        return bool(row[0])
+
     def list_published_versions(self, project_id: str, channel: str) -> list[str]:
         rows = self.conn.execute(
             "SELECT version FROM releases WHERE project_id=? AND channel=? AND status='published'",

@@ -96,6 +96,7 @@ export interface RuntimeStatus {
 }
 
 export interface ObjectStorageSettings {
+  destinationLocked?: boolean;
   bucket: string;
   region: string;
   endpoint: string;
