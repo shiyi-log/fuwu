@@ -155,6 +155,20 @@ class ManagedStorageSettingsTests(unittest.TestCase):
         result = validate_storage_settings({**self.body, "endpoint": allowed}, allowed_endpoints=allowed)
         self.assertEqual(result["endpoint"], allowed)
 
+        for region in ("cn-north-1", "cn-northwest-1"):
+            with self.subTest(region=region):
+                for endpoint in ("", f"https://s3.{region}.amazonaws.com.cn"):
+                    with self.assertRaises(ReleaseError) as invalid:
+                        validate_storage_settings({**self.body, "region": region, "endpoint": endpoint})
+                    self.assertEqual(invalid.exception.code, "invalid_storage_settings")
+
+    def test_s3_driver_rejects_china_regions_before_building_a_request(self):
+        for region in ("cn-north-1", "cn-northwest-1"):
+            with self.subTest(region=region):
+                with self.assertRaises(ReleaseError) as invalid:
+                    S3ObjectStore("sample-storage", region=region, credentials=AwsCredentials("EXAMPLEACCESSKEY1234", "test-secret"))
+                self.assertEqual(invalid.exception.code, "invalid_storage_config")
+
     def test_existing_releases_lock_destination_but_allow_credential_rotation(self):
         project = self.repository.create_project({"id": "sample", "name": "Sample", "repository": "example/sample"})
         self.repository.save_release({

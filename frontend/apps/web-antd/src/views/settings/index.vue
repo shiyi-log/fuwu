@@ -33,10 +33,12 @@ const canSubmitCredentials = computed(() => {
 });
 const hasCredentialInput = computed(() => Object.values(credentials).some(Boolean));
 const requiresMigration = computed(() => storage.destinationLocked && metadata.value.provider === 'MemoryObjectStore');
-const storageDisabled = computed(() => !canManage.value || !settingsReady.value || !canSubmitCredentials.value || storageSaving.value || requiresMigration.value);
+const unsupportedAwsRegion = computed(() => storage.region.trim().toLowerCase().startsWith('cn-'));
+const storageDisabled = computed(() => !canManage.value || !settingsReady.value || !canSubmitCredentials.value || storageSaving.value || requiresMigration.value || unsupportedAwsRegion.value);
 const destinationDisabled = computed(() => storageDisabled.value || storage.destinationLocked);
 const endpointError = computed(() => {
   const endpoint = storage.endpoint.trim().toLowerCase();
+  if (unsupportedAwsRegion.value) return '暂不支持 AWS 中国区对象存储，请选择其他区域。';
   if (!endpoint || storage.destinationLocked) return '';
   const host = endpoint.replace(/^https:\/\//, '').replace(/\/+$/, '');
   if (host === `${storage.bucket.trim()}.s3.${storage.region.trim()}.amazonaws.com`) {
@@ -186,7 +188,8 @@ onBeforeUnmount(clearCredentials);
         </Form>
       </Card>
       <Card title="对象存储配置" class="xl:col-span-2">
-        <Alert v-if="requiresMigration" class="mb-4" message="当前使用内存存储，已有发行记录，存储目标已锁定。请先迁移并校验已有发行文件，再切换到 S3。" show-icon type="warning" />
+        <Alert v-if="unsupportedAwsRegion" class="mb-4" message="暂不支持 AWS 中国区对象存储，请选择其他区域。" show-icon type="warning" />
+        <Alert v-else-if="requiresMigration" class="mb-4" message="当前使用内存存储，已有发行记录，存储目标已锁定。请先迁移并校验已有发行文件，再切换到 S3。" show-icon type="warning" />
         <Alert v-else-if="storage.destinationLocked" class="mb-4" message="已有发行记录，存储目标已锁定。可以更新当前目标的访问凭据。" show-icon type="info" />
         <Alert v-if="!canSubmitCredentials" class="mb-4" message="请通过 HTTPS 或 localhost 页面保存对象存储设置。" show-icon type="warning" />
         <Form layout="vertical">

@@ -145,6 +145,15 @@ describe('系统设置中的对象存储', () => {
     expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledWith(expect.objectContaining({ region: 'eu-west-1', endpoint: '' }));
   });
 
+  it.each(['cn-north-1', 'cn-northwest-1'])('中国区 %s 不允许保存对象存储设置', async (region) => {
+    await mount('MemoryObjectStore', false);
+    await fill('区域', region);
+    expect(host.textContent).toContain('暂不支持 AWS 中国区对象存储');
+    expect(saveButton().disabled).toBe(true);
+    saveButton().click();
+    expect(api.updateObjectStorageSettingsApi).not.toHaveBeenCalled();
+  });
+
   it('兼容缺少锁定标识的旧响应，保留自定义 HTTPS 地址交由服务端校验', async () => {
     await mount();
     await fill(endpointLabel, 'https://objects.example.invalid/tenant');

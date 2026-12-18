@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ReleaseError
-from .object_store import AwsCredentials, S3ObjectStore
+from .object_store import AwsCredentials, S3ObjectStore, is_s3_region_blocked
 
 
 STORAGE_FIELDS = ("bucket", "region", "endpoint", "prefix")
@@ -89,7 +89,7 @@ def validate_storage_settings(body: Mapping[str, Any], *, allowed_endpoints: str
             or ".." in bucket or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", bucket)
             or any(not _BUCKET_LABEL_RE.fullmatch(label) for label in bucket.split("."))):
         raise _fixed_error()
-    if not isinstance(region, str) or not _REGION_RE.fullmatch(region):
+    if not isinstance(region, str) or not _REGION_RE.fullmatch(region) or is_s3_region_blocked(region):
         raise _fixed_error()
     if not isinstance(prefix, str) or not _PREFIX_RE.fullmatch(prefix) or any(part in {"", ".", ".."} for part in prefix.split("/")):
         raise _fixed_error()
