@@ -276,6 +276,40 @@ class ManagementApiTests(unittest.TestCase):
         self.assertTrue(any(row["category"] == "auth" and row["status_code"] == 401 for row in logs["items"]))
         self.assertTrue(any(row["route"] == "/api/unknown" for row in logs["items"]))
 
+    def test_first_release_locks_storage_even_when_form_was_open_before_publication(self):
+        token = self.login()
+        status, initial = self.call("GET", "/api/settings", token=token)
+        self.assertEqual(status, 200)
+        self.assertFalse(initial["storage"]["destinationLocked"])
+        body = {
+            "bucket": "sample-bucket", "region": "ap-southeast-1", "prefix": "releases",
+            "endpoint": "sample-bucket.s3.ap-southeast-1.amazonaws.com",
+            "accessKeyId": "example-access", "secretAccessKey": "example-secret",
+        }
+
+        def save():
+            return self.call("PATCH", "/api/settings/storage", token=token, body=body, request_secure=True)
+
+        with patch("fuwu_service.storage_settings.write_managed_credentials") as write:
+            status, invalid = save()
+            self.assertEqual((status, invalid["code"]), (422, "invalid_storage_settings"))
+            self.service.repository.save_release({
+                "id": "first", "project_id": "alpha", "version": "1.0.0", "channel": "stable",
+                "repository": "owner/alpha", "tag": "v1.0.0", "revision": "a" * 40,
+                "release_id": "1", "published_at": "2026-01-01T00:00:00Z", "digest": "b" * 64,
+                "manifest_key": "releases/alpha/v1.0.0/manifest.json", "status": "published", "manifest_json": "{}",
+            }, [])
+            body["endpoint"] = ""
+            status, locked = save()
+            self.assertEqual((status, locked["code"]), (409, "storage_destination_locked"))
+            write.assert_not_called()
+
+        status, current = self.call("GET", "/api/settings", token=token)
+        self.assertEqual(status, 200)
+        self.assertTrue(current["storage"]["destinationLocked"])
+        self.assertEqual(current["readOnly"]["provider"], "MemoryObjectStore")
+        self.assertFalse(current["storage"]["credentialsConfigured"])
+
     def test_storage_settings_route_requires_secure_superadmin_and_masks_secrets(self):
         admin_token = self.login()
         reader_token = self.login("reader", "Strong-Reader-Password-2026")
@@ -286,6 +320,7 @@ class ManagementApiTests(unittest.TestCase):
         self.assertNotIn("sessionToken", settings["storage"])
         reader_settings = self.call("GET", "/api/settings", token=reader_token)[1]
         self.assertIsNone(reader_settings["storage"]["accessKeyHint"])
+        self.assertNotIn("destinationLocked", reader_settings["storage"])
 
         canary = "secret-value-must-not-appear"
         body = {"bucket": "sample-storage", "region": "us-east-1", "prefix": "releases",

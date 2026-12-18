@@ -451,6 +451,8 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                     service,
                     include_access_key_hint="settings.manage" in permissions,
                 )
+                if "settings.manage" in permissions:
+                    response["storage"]["destinationLocked"] = service.repository.has_releases_or_pointers()
                 response["version"] = __version__
             elif method == "PATCH":
                 rbac.require(authorization, "settings.manage")

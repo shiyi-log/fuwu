@@ -1,4 +1,5 @@
 import { awsErrors } from './aws-errors';
+import { storageErrors } from './storage-errors';
 
 const SAFE_REQUEST_CODES = new Set([
   'ECONNABORTED',
@@ -9,6 +10,7 @@ const SAFE_REQUEST_CODES = new Set([
 ]);
 const SAFE_SERVER_CODES = new Set([
   ...awsErrors.keys(),
+  ...storageErrors.keys(),
   'github_authorization_required',
   'github_repository_access_denied',
   'github_token_invalid',

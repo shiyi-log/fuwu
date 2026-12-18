@@ -294,7 +294,11 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 `GET /api/settings` 返回通用偏好、只读运行信息和存储配置。`PATCH /api/settings` 只接受 `appName`、`timezone`、`defaultChannel` 和 `logRetentionDays`。日志保留天数范围为 7 至 3650；频道为 `stable` 或 `beta`。
 
-对象存储目标和凭据通过 `PATCH /api/settings/storage` 更新。请求必须通过 HTTPS 或 localhost 页面发送，并由具有 `settings.manage` 权限的超级管理员执行。请求字段为 `bucket`、`region`、`endpoint`、`prefix`、`accessKeyId`、`secretAccessKey` 和可选 `sessionToken`。响应只返回 `credentialsConfigured`、`credentialSource`、末四位 `accessKeyHint` 以及 `secretAccessKeyConfigured`、`sessionTokenConfigured` 这些状态或脱敏字段，真实凭据永不回显。凭据只保存到 root 所有、权限为 `0600` 的服务端文件；数据库只存储非敏感目标配置。Endpoint 必须是 AWS S3 地址或管理员预先配置的允许地址。已有发行或指针后不允许修改存储目标，但可以轮换凭据。
+对象存储目标和凭据通过 `PATCH /api/settings/storage` 更新。请求必须通过 HTTPS 或 localhost 页面发送，并由具有 `settings.manage` 权限的超级管理员执行。请求字段为 `bucket`、`region`、`endpoint`、`prefix`、`accessKeyId`、`secretAccessKey` 和可选 `sessionToken`。响应只返回 `credentialsConfigured`、`credentialSource`、末四位 `accessKeyHint` 以及 `secretAccessKeyConfigured`、`sessionTokenConfigured` 这些状态或脱敏字段，真实凭据永不回显。凭据只保存到 root 所有、权限为 `0600` 的服务端文件；数据库只存储非敏感目标配置。
+
+使用 AWS S3 时将 `endpoint` 留空，服务端根据 `region` 生成区域地址，例如 `https://s3.ap-southeast-1.amazonaws.com`。桶名只填在 `bucket` 中。自定义 Endpoint 必须是管理员预先允许的 HTTPS 地址。格式不符合要求时返回 `422 invalid_storage_settings`。
+
+具有 `settings.manage` 权限的账号通过 `GET /api/settings` 可读取 `storage.destinationLocked`。只要已有发行记录或版本指针，所有项目共用的存储目标就会锁定。保存时服务端在写锁内重新检查，变更目标返回 `409 storage_destination_locked`，原 S3 目标仍可轮换凭据。如果此时 `readOnly.provider` 为 `MemoryObjectStore`，请在重启前备份发行文件、清单和指针，迁移并校验后再切换存储。设置页不会自动迁移历史对象。
 
 响应不包含 Secret Access Key 或 Session Token。具有 `settings.manage` 的用户可看到脱敏后的 Access Key ID 提示；其他登录用户不会收到该提示。更新凭据时 Access Key ID 与 Secret Access Key 必须同时提供；留空凭据仅能沿用现存的受保护凭据文件。
 

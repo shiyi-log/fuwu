@@ -263,16 +263,6 @@ def _service_defaults(service: Any) -> dict[str, str]:
     }
 
 
-def _has_releases_or_pointers(service: Any) -> bool:
-    repository = service.repository
-    if repository.list_releases():
-        return True
-    try:
-        return repository.conn.execute("SELECT 1 FROM latest LIMIT 1").fetchone() is not None
-    except Exception:
-        return False
-
-
 def _has_managed_file(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -386,7 +376,8 @@ def update_storage_settings(admin_store: Any, service: Any, body: Mapping[str, A
     with service.mutation(wait=False):
         current = admin_store.storage_configuration(_service_defaults(service))
         destination = {field: current.get(field, "") for field in STORAGE_FIELDS}
-        if _has_releases_or_pointers(service) and any(destination[field] != settings[field] for field in STORAGE_FIELDS):
+        # 表单加载后仍可能发生发布，保存时必须在写锁内重新判断。
+        if service.repository.has_releases_or_pointers() and destination != settings:
             raise ReleaseError("storage_destination_locked", "storage destination cannot change after publication", 409)
         previous_credentials: AwsCredentials | None = None
         if access is not None:

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import type { GithubAuthorization, SystemSettingsUpdate } from '#/api/platform';
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import type { GithubAuthorization, ObjectStorageSettings, SystemSettingsUpdate } from '#/api/platform';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAccess } from '@vben/access';
 import { Page } from '@vben/common-ui';
 import { Alert, Button, Card, Descriptions, Form, Input, InputNumber, message, Select, Space, Spin, Tag } from 'ant-design-vue';
 import { authorizeGithubApi, checkGithubAuthorizationApi, getGithubAuthorizationApi, getSystemSettingsApi, revokeGithubAuthorizationApi, updateObjectStorageSettingsApi, updateSystemSettingsApi } from '#/api';
+import { storageErrorText } from '#/api/storage-errors';
 
 const { hasAccessByCodes } = useAccess();
 const router = useRouter();
@@ -13,6 +14,7 @@ const canManage = computed(() => hasAccessByCodes(['settings.manage']));
 const loading = ref(false); const saving = ref(false); const error = ref('');
 const settingsReady = ref(false);
 const storageSaving = ref(false);
+const storageError = shallowRef('');
 const model = reactive<SystemSettingsUpdate>({
   appName: 'fuwu',
   defaultChannel: 'stable',
@@ -21,7 +23,7 @@ const model = reactive<SystemSettingsUpdate>({
 });
 const version = ref('unknown');
 const metadata = ref<Record<string, boolean | null | number | string>>({});
-const storage = reactive({ bucket: '', region: '', endpoint: '', prefix: '', credentialsConfigured: false, credentialSource: '', accessKeyHint: null as string | null, secretAccessKeyConfigured: false, sessionTokenConfigured: false });
+const storage = reactive<ObjectStorageSettings>({ bucket: '', region: '', endpoint: '', prefix: '', credentialsConfigured: false, credentialSource: '' });
 const credentials = reactive({ accessKeyId: '', secretAccessKey: '', sessionToken: '' });
 const github = ref<GithubAuthorization>(); const githubToken = ref(''); const githubSaving = ref(false); const githubCheckSaving = ref(false);
 const labels: Record<string, string> = { version: '服务版本', provider: '对象存储 Provider', publicReadMode: '公共读取方式', repository: '数据 Repository', singleInstance: '单实例模式' };
@@ -30,6 +32,26 @@ const canSubmitCredentials = computed(() => {
   return window.location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(window.location.hostname);
 });
 const hasCredentialInput = computed(() => Object.values(credentials).some(Boolean));
+const requiresMigration = computed(() => storage.destinationLocked && metadata.value.provider === 'MemoryObjectStore');
+const storageDisabled = computed(() => !canManage.value || !settingsReady.value || !canSubmitCredentials.value || storageSaving.value || requiresMigration.value);
+const destinationDisabled = computed(() => storageDisabled.value || storage.destinationLocked);
+const endpointError = computed(() => {
+  const endpoint = storage.endpoint.trim().toLowerCase();
+  if (!endpoint || storage.destinationLocked) return '';
+  const host = endpoint.replace(/^https:\/\//, '').replace(/\/+$/, '');
+  if (host === `${storage.bucket.trim()}.s3.${storage.region.trim()}.amazonaws.com`) {
+    return '请清空 Endpoint，Bucket 已单独填写，AWS S3 地址将按区域生成。';
+  }
+  return endpoint.startsWith('https://') ? '' : '请将 AWS S3 的 Endpoint 留空，或填写管理员允许的完整 HTTPS 地址。';
+});
+
+function applyStorage(data: ObjectStorageSettings) {
+  Object.assign(storage, data);
+  // 保留已锁定的目标原值。未锁定时用空值代表默认地址，避免切换区域后仍提交旧域名。
+  if (!storage.destinationLocked && storage.endpoint === `https://s3.${storage.region}.amazonaws.com`) {
+    storage.endpoint = '';
+  }
+}
 
 function clearCredentials() {
   credentials.accessKeyId = '';
@@ -40,6 +62,7 @@ function clearCredentials() {
 async function load() {
   loading.value = true;
   settingsReady.value = false;
+  github.value = undefined;
   error.value = '';
   try {
     const data = await getSystemSettingsApi();
@@ -47,11 +70,17 @@ async function load() {
     version.value = data.version;
     metadata.value = { ...data.readOnly };
     delete metadata.value.version;
-    Object.assign(storage, data.storage || {});
-    github.value = canManage.value ? await getGithubAuthorizationApi() : undefined;
+    applyStorage(data.storage);
+    storageError.value = '';
+    if (requiresMigration.value) clearCredentials();
     settingsReady.value = true;
+    if (canManage.value) github.value = await getGithubAuthorizationApi();
   }
-  catch { error.value = '系统设置加载失败，请重新登录后重试。'; }
+  catch {
+    error.value = settingsReady.value
+      ? 'GitHub 授权状态读取失败，仍可管理对象存储。'
+      : '系统设置加载失败，请重新登录后重试。';
+  }
   finally { loading.value = false; }
 }
 async function save() {
@@ -63,17 +92,14 @@ async function save() {
 }
 
 async function saveStorage() {
-  if (!canManage.value) return;
+  if (storageDisabled.value || endpointError.value) return;
+  storageError.value = '';
   if (!storage.bucket.trim() || !storage.region.trim() || !storage.prefix.trim()) {
-    message.warning('请填写 Bucket、区域和对象前缀。');
-    return;
-  }
-  if (hasCredentialInput.value && !canSubmitCredentials.value) {
-    message.error('当前连接不安全。请通过 HTTPS 或 localhost 页面提交存储凭据。');
+    storageError.value = '请填写 Bucket、区域和对象前缀。';
     return;
   }
   if (hasCredentialInput.value && (!credentials.accessKeyId.trim() || !credentials.secretAccessKey)) {
-    message.warning('更新凭据时，Access Key ID 和 Secret Access Key 必须同时填写。');
+    storageError.value = '更新凭据时，Access Key ID 和 Secret Access Key 必须同时填写。';
     return;
   }
   storageSaving.value = true;
@@ -87,12 +113,13 @@ async function saveStorage() {
       secretAccessKey: credentials.secretAccessKey,
       sessionToken: credentials.sessionToken,
     });
-    Object.assign(storage, result);
-    clearCredentials();
+    metadata.value.provider = 'S3ObjectStore';
+    applyStorage(result);
     message.success('对象存储设置已保存；凭据不会回显。');
-  } catch {
-    /* Shared client reports only the server's fixed safe error. */
+  } catch (cause) {
+    storageError.value = storageErrorText(cause);
   } finally {
+    clearCredentials();
     storageSaving.value = false;
   }
 }
@@ -136,8 +163,8 @@ onBeforeUnmount(clearCredentials);
       <Card v-if="canManage" title="GitHub 账号授权" class="xl:col-span-2">
         <div class="mb-3 text-sm text-gray-500">授权全局 GitHub 账号后，远端发行下载可以读取 GitHub 仓库的私有 Release。令牌只会发送到服务端并保存在受保护文件中。</div>
         <div class="mb-3 flex flex-wrap items-center gap-2">
-          <Tag :color="github?.authorized ? 'green' : 'default'">{{ !settingsReady ? '未读取' : github?.authorized ? `已授权：${github.login}` : '未授权' }}</Tag>
-          <Tag :color="github?.authorized ? 'blue' : 'default'">{{ !settingsReady ? '未读取' : github?.authorized ? 'Token 已配置（掩码）' : 'Token 未配置' }}</Tag>
+          <Tag :color="github?.authorized ? 'green' : 'default'">{{ !github ? '未读取' : github.authorized ? `已授权：${github.login}` : '未授权' }}</Tag>
+          <Tag :color="github?.authorized ? 'blue' : 'default'">{{ !github ? '未读取' : github.authorized ? 'Token 已配置（掩码）' : 'Token 未配置' }}</Tag>
           <span v-if="github?.authorizedAt" class="text-xs text-gray-400">{{ github.authorizedAt }}</span>
         </div>
         <div v-if="github?.permissionCheck" class="mb-3 flex flex-wrap items-center gap-2 text-sm">
@@ -148,7 +175,7 @@ onBeforeUnmount(clearCredentials);
         <Form layout="vertical">
           <Form.Item label="GitHub Personal Access Token">
             <Input.Password v-model:value="githubToken" :maxlength="512" autocomplete="new-password" placeholder="仅用于校验和远端下载，不会回显" />
-            <div class="mt-1 text-xs text-gray-400">{{ !settingsReady ? '状态未读取；请重新登录后重试。' : github?.authorized ? '当前 Token 已配置（掩码）；输入框保持为空。重新输入只用于轮换 Token。' : '当前尚未配置 Token。' }}</div>
+            <div class="mt-1 text-xs text-gray-400">{{ !github ? '尚未读取 GitHub 授权状态。' : github.authorized ? '当前 Token 已配置（掩码）；输入框保持为空。重新输入只用于轮换 Token。' : '当前尚未配置 Token。' }}</div>
           </Form.Item>
           <Space>
             <Button type="primary" :loading="githubSaving" @click="saveGithub">授权账号</Button>
@@ -159,13 +186,18 @@ onBeforeUnmount(clearCredentials);
         </Form>
       </Card>
       <Card title="对象存储配置" class="xl:col-span-2">
-        <Alert v-if="!canSubmitCredentials" class="mb-4" message="当前页面不是安全连接。可以保存非敏感配置；提交存储凭据需使用 HTTPS 或 localhost。" show-icon type="warning" />
+        <Alert v-if="requiresMigration" class="mb-4" message="当前使用内存存储，已有发行记录，存储目标已锁定。请先迁移并校验已有发行文件，再切换到 S3。" show-icon type="warning" />
+        <Alert v-else-if="storage.destinationLocked" class="mb-4" message="已有发行记录，存储目标已锁定。可以更新当前目标的访问凭据。" show-icon type="info" />
+        <Alert v-if="!canSubmitCredentials" class="mb-4" message="请通过 HTTPS 或 localhost 页面保存对象存储设置。" show-icon type="warning" />
         <Form layout="vertical">
           <div class="grid grid-cols-1 gap-x-4 md:grid-cols-2 xl:grid-cols-4">
-            <Form.Item label="Bucket" required><Input v-model:value="storage.bucket" :disabled="!canManage" autocomplete="off" /></Form.Item>
-            <Form.Item label="区域" required><Input v-model:value="storage.region" :disabled="!canManage" autocomplete="off" placeholder="your-region-1" /></Form.Item>
-            <Form.Item label="S3 兼容 Endpoint"><Input v-model:value="storage.endpoint" :disabled="!canManage" autocomplete="off" placeholder="留空使用 AWS S3 默认地址" /></Form.Item>
-            <Form.Item label="对象前缀" required><Input v-model:value="storage.prefix" :disabled="!canManage" autocomplete="off" placeholder="releases" /></Form.Item>
+            <Form.Item label="Bucket" required><Input v-model:value="storage.bucket" :disabled="destinationDisabled" autocomplete="off" /></Form.Item>
+            <Form.Item label="区域" required><Input v-model:value="storage.region" :disabled="destinationDisabled" autocomplete="off" placeholder="ap-southeast-1" /></Form.Item>
+            <Form.Item label="S3 兼容 Endpoint">
+              <Input v-model:value="storage.endpoint" :disabled="destinationDisabled" autocomplete="off" placeholder="留空使用 AWS S3 默认地址" />
+              <div v-if="!storage.destinationLocked" class="mt-1 text-xs text-gray-500">使用 AWS S3 时留空。自定义服务请填写获准使用的 HTTPS 地址。</div>
+            </Form.Item>
+            <Form.Item label="对象前缀" required><Input v-model:value="storage.prefix" :disabled="destinationDisabled" autocomplete="off" placeholder="releases" /></Form.Item>
           </div>
           <div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
             <Tag :color="storage.credentialsConfigured ? 'green' : 'default'">{{ !settingsReady ? '未读取' : storage.credentialsConfigured ? '凭据已配置（掩码）' : '凭据未配置' }}</Tag>
@@ -173,14 +205,15 @@ onBeforeUnmount(clearCredentials);
             <span v-if="canManage" class="text-gray-500">Access Key ID：{{ !settingsReady ? '未读取' : storage.credentialsConfigured ? '已配置（掩码）' : '未配置' }}</span>
             <span v-if="canManage" class="text-gray-500">Secret Access Key：{{ !settingsReady ? '未读取' : storage.secretAccessKeyConfigured ? '已配置（掩码）' : '未配置' }}</span>
             <span v-if="canManage" class="text-gray-500">Session Token：{{ !settingsReady ? '未读取' : storage.sessionTokenConfigured ? '已配置（掩码）' : '未配置（可选）' }}</span>
-            <span class="text-gray-500">输入框始终为空；重新输入仅用于轮换，保存后不会回显凭据</span>
+            <span class="text-gray-500">已保存的凭据不会回显。提交后输入框将清空。</span>
           </div>
           <div class="grid grid-cols-1 gap-x-4 md:grid-cols-3">
-            <Form.Item label="Access Key ID"><Input v-model:value="credentials.accessKeyId" :disabled="!canManage || !canSubmitCredentials" autocomplete="off" /></Form.Item>
-            <Form.Item label="Secret Access Key"><Input.Password v-model:value="credentials.secretAccessKey" :disabled="!canManage || !canSubmitCredentials" autocomplete="new-password" /></Form.Item>
-            <Form.Item label="Session Token（可选）"><Input.Password v-model:value="credentials.sessionToken" :disabled="!canManage || !canSubmitCredentials" autocomplete="new-password" /></Form.Item>
+            <Form.Item label="Access Key ID"><Input v-model:value="credentials.accessKeyId" :disabled="storageDisabled" autocomplete="off" /></Form.Item>
+            <Form.Item label="Secret Access Key"><Input.Password v-model:value="credentials.secretAccessKey" :disabled="storageDisabled" autocomplete="new-password" /></Form.Item>
+            <Form.Item label="Session Token（可选）"><Input.Password v-model:value="credentials.sessionToken" :disabled="storageDisabled" autocomplete="new-password" /></Form.Item>
           </div>
-          <Button v-if="canManage" type="primary" :loading="storageSaving" @click="saveStorage">保存对象存储设置</Button>
+          <Alert v-if="endpointError || storageError" class="mb-3" type="error" show-icon :message="endpointError || storageError" />
+          <Button v-if="canManage" type="primary" :loading="storageSaving" :disabled="storageDisabled || !!endpointError" @click="saveStorage">保存对象存储设置</Button>
         </Form>
       </Card>
     </div></Spin>
