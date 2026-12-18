@@ -87,6 +87,20 @@ beforeEach(() => {
 afterEach(() => app.unmount());
 
 describe('系统设置中的对象存储', () => {
+  it('GitHub 授权状态读取失败时仍可轮换已锁定 S3 目标的凭据', async () => {
+    api.getGithubAuthorizationApi.mockRejectedValueOnce({ status: 503 });
+    await mount('S3ObjectStore', true);
+    expect(host.textContent).toContain('GitHub 授权状态读取失败');
+    expect(host.textContent).not.toContain('Token 未配置');
+    expect(field('Bucket').disabled).toBe(true);
+    expect(field('Secret Access Key').disabled).toBe(false);
+    await fill('Access Key ID', 'test-access');
+    await fill('Secret Access Key', 'test-secret');
+    saveButton().click();
+    await flush();
+    expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledOnce();
+  });
+
   it('内存存储已有发行时提示迁移校验，禁止切换目标及输入凭据', async () => {
     await mount('MemoryObjectStore', true);
     expect(host.textContent).toContain('请先迁移并校验');

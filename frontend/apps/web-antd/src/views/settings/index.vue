@@ -62,6 +62,7 @@ function clearCredentials() {
 async function load() {
   loading.value = true;
   settingsReady.value = false;
+  github.value = undefined;
   error.value = '';
   try {
     const data = await getSystemSettingsApi();
@@ -72,10 +73,14 @@ async function load() {
     applyStorage(data.storage);
     storageError.value = '';
     if (requiresMigration.value) clearCredentials();
-    github.value = canManage.value ? await getGithubAuthorizationApi() : undefined;
     settingsReady.value = true;
+    if (canManage.value) github.value = await getGithubAuthorizationApi();
   }
-  catch { error.value = '系统设置加载失败，请重新登录后重试。'; }
+  catch {
+    error.value = settingsReady.value
+      ? 'GitHub 授权状态读取失败，仍可管理对象存储。'
+      : '系统设置加载失败，请重新登录后重试。';
+  }
   finally { loading.value = false; }
 }
 async function save() {
@@ -158,8 +163,8 @@ onBeforeUnmount(clearCredentials);
       <Card v-if="canManage" title="GitHub 账号授权" class="xl:col-span-2">
         <div class="mb-3 text-sm text-gray-500">授权全局 GitHub 账号后，远端发行下载可以读取 GitHub 仓库的私有 Release。令牌只会发送到服务端并保存在受保护文件中。</div>
         <div class="mb-3 flex flex-wrap items-center gap-2">
-          <Tag :color="github?.authorized ? 'green' : 'default'">{{ !settingsReady ? '未读取' : github?.authorized ? `已授权：${github.login}` : '未授权' }}</Tag>
-          <Tag :color="github?.authorized ? 'blue' : 'default'">{{ !settingsReady ? '未读取' : github?.authorized ? 'Token 已配置（掩码）' : 'Token 未配置' }}</Tag>
+          <Tag :color="github?.authorized ? 'green' : 'default'">{{ !github ? '未读取' : github.authorized ? `已授权：${github.login}` : '未授权' }}</Tag>
+          <Tag :color="github?.authorized ? 'blue' : 'default'">{{ !github ? '未读取' : github.authorized ? 'Token 已配置（掩码）' : 'Token 未配置' }}</Tag>
           <span v-if="github?.authorizedAt" class="text-xs text-gray-400">{{ github.authorizedAt }}</span>
         </div>
         <div v-if="github?.permissionCheck" class="mb-3 flex flex-wrap items-center gap-2 text-sm">
@@ -170,7 +175,7 @@ onBeforeUnmount(clearCredentials);
         <Form layout="vertical">
           <Form.Item label="GitHub Personal Access Token">
             <Input.Password v-model:value="githubToken" :maxlength="512" autocomplete="new-password" placeholder="仅用于校验和远端下载，不会回显" />
-            <div class="mt-1 text-xs text-gray-400">{{ !settingsReady ? '状态未读取；请重新登录后重试。' : github?.authorized ? '当前 Token 已配置（掩码）；输入框保持为空。重新输入只用于轮换 Token。' : '当前尚未配置 Token。' }}</div>
+            <div class="mt-1 text-xs text-gray-400">{{ !github ? '尚未读取 GitHub 授权状态。' : github.authorized ? '当前 Token 已配置（掩码）；输入框保持为空。重新输入只用于轮换 Token。' : '当前尚未配置 Token。' }}</div>
           </Form.Item>
           <Space>
             <Button type="primary" :loading="githubSaving" @click="saveGithub">授权账号</Button>
