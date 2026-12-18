@@ -145,21 +145,63 @@ describe('系统设置中的对象存储', () => {
     expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledWith(expect.objectContaining({ region: 'eu-west-1', endpoint: '' }));
   });
 
-  it.each(['cn-north-1', 'cn-northwest-1'])('中国区 %s 不允许保存对象存储设置', async (region) => {
+  it.each(['cn-', 'cn-north-1', 'cn-northwest-1', ' CN-FUTURE-1 '])('输入 %s 后可以直接改回其他区域并保存', async (region) => {
     await mount('MemoryObjectStore', false);
+    await fill('Bucket', 'example');
     await fill('区域', region);
+    expect([...host.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('暂不支持 AWS 中国区对象存储'))).toHaveLength(1);
     expect(host.textContent).toContain('暂不支持 AWS 中国区对象存储');
+    expect(field('区域').disabled).toBe(false);
+    expect(field(endpointLabel).disabled).toBe(false);
+    expect(field('Secret Access Key').disabled).toBe(true);
     expect(saveButton().disabled).toBe(true);
     saveButton().click();
     expect(api.updateObjectStorageSettingsApi).not.toHaveBeenCalled();
-  });
-
-  it('兼容缺少锁定标识的旧响应，保留自定义 HTTPS 地址交由服务端校验', async () => {
-    await mount();
-    await fill(endpointLabel, 'https://objects.example.invalid/tenant');
+    await fill('区域', 'ap-southeast-1');
+    expect(field('Secret Access Key').disabled).toBe(false);
+    expect(saveButton().disabled).toBe(false);
     saveButton().click();
     await flush();
-    expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledWith(expect.objectContaining({ endpoint: 'https://objects.example.invalid/tenant' }));
+    expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledWith(expect.objectContaining({ bucket: 'example', region: 'ap-southeast-1' }));
+  });
+
+  it('普通区域也拒绝中国区 Endpoint，纠正地址后恢复保存', async () => {
+    await mount();
+    for (const endpoint of [
+      'https://amazonaws.com.cn',
+      ' https://S3.CN-NORTH-1.AMAZONAWS.COM.CN.:443/tenant ',
+      'https://s3.cn-north-1.amazonwebservices.com.cn',
+      'https://s3.cn-north-1.amazonaws.com',
+      'https://example.s3.dualstack.cn-northwest-1.amazonaws.com',
+      's3-cn-north-1.amazonaws.com',
+      'https://s3.cn-future-1.api.aws',
+    ]) {
+      await fill(endpointLabel, endpoint);
+      expect([...host.querySelectorAll('[role="alert"]')].filter((item) => item.textContent?.includes('暂不支持 AWS 中国区对象存储'))).toHaveLength(1);
+      expect(host.textContent).toContain('暂不支持 AWS 中国区对象存储');
+      expect(field(endpointLabel).disabled).toBe(false);
+      expect(saveButton().disabled).toBe(true);
+      saveButton().click();
+    }
+    expect(api.updateObjectStorageSettingsApi).not.toHaveBeenCalled();
+    await fill(endpointLabel, '');
+    expect(host.textContent).not.toContain('暂不支持 AWS 中国区对象存储');
+    expect(saveButton().disabled).toBe(false);
+    saveButton().click();
+    await flush();
+    expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'https://objects.example.invalid/tenant',
+    'https://objects.example.invalid/s3.cn-north-1.amazonaws.com.cn',
+    'https://cn-logs.s3.us-east-1.amazonaws.com',
+  ])('旧响应下不误拦截普通地址 %s，交由服务端校验', async (endpoint) => {
+    await mount();
+    await fill(endpointLabel, endpoint);
+    saveButton().click();
+    await flush();
+    expect(api.updateObjectStorageSettingsApi).toHaveBeenCalledWith(expect.objectContaining({ endpoint }));
   });
 
   it.each([

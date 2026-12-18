@@ -20,11 +20,23 @@ from .errors import ReleaseError
 from .validation import UTC, now_iso, safe_digest
 
 
-S3_BLOCKED_REGIONS = frozenset({"cn-north-1", "cn-northwest-1"})
-
-
-def is_s3_region_blocked(region: object) -> bool:
-    return isinstance(region, str) and (region in S3_BLOCKED_REGIONS or region.startswith("cn-"))
+def check_s3_destination(region: str, endpoint: str | None) -> None:
+    """区域和实际目标分别核对，显式地址不能绕过区域限制。"""
+    if region.strip().lower().startswith("cn-"):
+        raise ReleaseError("invalid_storage_config", "the selected S3 region is unavailable", 422)
+    if not endpoint:
+        return
+    try:
+        host = urllib.parse.urlsplit(endpoint.strip()).hostname
+        if not host:
+            raise ValueError
+        host = urllib.parse.unquote(host).encode("idna").decode("ascii").lower().rstrip(".")
+    except ValueError:
+        raise ReleaseError("invalid_storage_config", "invalid S3 endpoint", 422) from None
+    # 仅检查 AWS 主机的分区和区域标签，避免把自定义路径或桶名当成区域。
+    if (re.search(r"(?:^|\.)(?:amazonaws|amazonwebservices)\.com\.cn$", host)
+            or re.search(r"(?:^|[.-])cn-[a-z0-9-]+\.(?:amazonaws\.com|api\.aws)$", host)):
+        raise ReleaseError("invalid_storage_config", "the selected S3 endpoint is unavailable", 422)
 
 
 class ObjectStore(Protocol):
@@ -162,8 +174,7 @@ class S3ObjectStore:
     def __init__(self, bucket: str, region: str = "us-east-1", endpoint: str | None = None, credentials: AwsCredentials | None = None, *, public_reads: bool = True, timeout: float = 20.0):
         if not bucket or not re.fullmatch(r"[A-Za-z0-9.-]{3,63}", bucket):
             raise ValueError("invalid bucket")
-        if is_s3_region_blocked(region):
-            raise ReleaseError("invalid_storage_config", "the selected S3 region is unavailable", 422)
+        check_s3_destination(region, endpoint)
         self.bucket = bucket
         self.region = region
         self.endpoint = (endpoint or f"https://s3.{region}.amazonaws.com").rstrip("/")
@@ -174,6 +185,10 @@ class S3ObjectStore:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "S3ObjectStore":
         env = env or os.environ
+        region = env.get("FUWU_S3_REGION", "your-region-1")
+        endpoint = env.get("FUWU_S3_ENDPOINT")
+        # 角色凭据的解析可能访问元数据服务，先拒绝无效目标。
+        check_s3_destination(region, endpoint)
         credentials = load_aws_credentials(env)
         try:
             timeout = float(env.get("FUWU_S3_TIMEOUT", "300"))
@@ -181,7 +196,8 @@ class S3ObjectStore:
                 raise ValueError
         except (TypeError, ValueError):
             raise ReleaseError("invalid_storage_config", "storage timeout is invalid", 500)
-        return cls(env.get("FUWU_S3_BUCKET", "your-bucket"), env.get("FUWU_S3_REGION", "your-region-1"), env.get("FUWU_S3_ENDPOINT"), credentials, public_reads=env.get("FUWU_S3_PUBLIC_READS", "1") != "0", timeout=timeout)
+        return cls(env.get("FUWU_S3_BUCKET", "your-bucket"), region, endpoint, credentials,
+                   public_reads=env.get("FUWU_S3_PUBLIC_READS", "1") != "0", timeout=timeout)
 
     def _url(self, key: str) -> str:
         safe = "/".join(urllib.parse.quote(part, safe="") for part in key.split("/"))

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import ReleaseError
-from .object_store import AwsCredentials, S3ObjectStore, is_s3_region_blocked
+from .object_store import AwsCredentials, S3ObjectStore, check_s3_destination
 
 
 STORAGE_FIELDS = ("bucket", "region", "endpoint", "prefix")
@@ -57,7 +57,7 @@ def _safe_endpoint(value: Any, *, region: str, allowed_endpoints: str | None = N
         host = parsed.hostname.lower().rstrip(".")
         path = parsed.path.rstrip("/")
         canonical = urllib.parse.urlunsplit(("https", parsed.netloc.lower(), path, "", ""))
-        aws_hosts = {f"s3.{region}.amazonaws.com", f"s3.{region}.amazonaws.com.cn"}
+        aws_hosts = {f"s3.{region}.amazonaws.com"}
         if region == "us-east-1":
             aws_hosts.add("s3.amazonaws.com")
         if host in aws_hosts:
@@ -89,11 +89,17 @@ def validate_storage_settings(body: Mapping[str, Any], *, allowed_endpoints: str
             or ".." in bucket or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", bucket)
             or any(not _BUCKET_LABEL_RE.fullmatch(label) for label in bucket.split("."))):
         raise _fixed_error()
-    if not isinstance(region, str) or not _REGION_RE.fullmatch(region) or is_s3_region_blocked(region):
+    if not isinstance(region, str) or not _REGION_RE.fullmatch(region):
         raise _fixed_error()
     if not isinstance(prefix, str) or not _PREFIX_RE.fullmatch(prefix) or any(part in {"", ".", ".."} for part in prefix.split("/")):
         raise _fixed_error()
     endpoint_value = body.get("endpoint")
+    if endpoint_value is not None and not isinstance(endpoint_value, str):
+        raise _fixed_error()
+    try:
+        check_s3_destination(region, endpoint_value)
+    except ReleaseError:
+        raise _fixed_error() from None
     if endpoint_value in (None, ""):
         endpoint_value = f"https://s3.{region}.amazonaws.com"
     endpoint = _safe_endpoint(endpoint_value, region=region, allowed_endpoints=allowed_endpoints)
@@ -305,6 +311,7 @@ def load_managed_storage(admin_store: Any, *, credentials_file: Path | None = No
         return None
     if any(not isinstance(settings.get(field), str) or not settings[field] for field in STORAGE_FIELDS):
         raise ReleaseError("invalid_storage_config", "storage configuration is invalid", 500)
+    check_s3_destination(settings["region"], settings["endpoint"])
     path = credentials_file or managed_credentials_path()
     credentials = read_managed_credentials(path)
     return ManagedStorage({field: str(settings[field]) for field in STORAGE_FIELDS}, credentials)

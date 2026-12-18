@@ -2,6 +2,12 @@
 
 更新时间为 2026-12-18。
 
+## 2026-12-18 Fuwu 0.2.2 对象存储区域与端点校验
+
+- 修复 `v0.2.1` 中区域输入被禁用而无法纠正的问题。未锁定的存储目标可直接改回受支持的区域和 Endpoint。
+- S3 驱动在发送请求前检查中国区区域和显式端点，覆盖大小写、首尾空白、托管配置和环境变量，允许列表不豁免。保留已发布的 `v0.2.1` 标签及 Lightsail 现有行为。
+- 验证范围包括 `python3 scripts/check_release_version.py`、`uv run --frozen pytest -q tests/test_storage_settings.py` 和前端 `pnpm --filter @vben/web-antd exec vitest run --dom src/views/settings/storage.test.ts`。升级注意事项见[发行说明](docs/releases/0.2.2.md)。
+
 ## 2026-12-18 Fuwu 0.2.1 禁用 AWS 中国区对象存储
 
 - 对象存储设置、S3 驱动和环境配置统一拒绝所有 `cn-` 开头的 AWS 区域，避免生成或发送中国区 S3 请求。Lightsail 区域列表和服务器部署逻辑保持不变。
