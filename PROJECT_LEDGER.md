@@ -1,6 +1,14 @@
 # 项目台账
 
-更新时间为 2026-12-18。
+更新时间为 2026-12-19。
+
+## 2026-12-19 Fuwu 0.2.3 发布准备
+
+- PR [#15](https://github.com/shiyi-log/fuwu/pull/15) 已合入 `main`，合并提交为 `181c0fc5b1013f61e0ac7b1e5adf43ff08713a63`。内容包括安装中断恢复修复、GitHub Release 标签过滤、每日 beta 部署表和服务器部署页创建入口。
+- 候选版本按单数字进位规则从 `0.2.2` 升至 `0.2.3`。版本已同步到 `pyproject.toml`、`uv.lock`、web-antd package、前端环境文件和 Compose 镜像默认值。
+- 新增的 `deployment_records` 表由 SQLite repository 启动时幂等创建和回填；没有 Django model migration。升级前仍应备份 SQLite、配置和部署凭据。
+- PR 的后端 363 passed、2 skipped、496 subtests，前端类型检查及部署 API/页面 41 项测试通过。release metadata PR、正式 CD、源码/更新包摘要及生产升级尚待验证。
+- 本次没有执行 AWS 计费实例创建、Fuwu 生产部署或生产数据写入。正式发布后仍需独立决定并执行生产升级。
 
 ## 2026-12-18 Fuwu 0.2.2 对象存储区域与端点校验
 
