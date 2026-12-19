@@ -234,6 +234,9 @@ class RemoteStageTests(unittest.TestCase):
         releases = [
             {"id": 1002, "tag_name": "v0.0.2-rc1", "draft": False, "prerelease": True, "assets": []},
             {"id": 1003, "tag_name": "v0.0.3", "draft": True, "prerelease": False, "assets": []},
+            # The repository also carries formal manager releases.  They are
+            # outside Fuwu's v1 numeric tag contract and must be ignored.
+            {"id": 1004, "tag_name": "manager-v0.7.1", "draft": False, "prerelease": False, "assets": []},
             formal,
         ]
 
@@ -260,6 +263,18 @@ class RemoteStageTests(unittest.TestCase):
         self.assertEqual(discovered["manifest"]["verificationSource"], "heyue-release-storage")
         self.assertNotIn("_release", discovered)
         self.assertNotIn("_assetMap", discovered)
+
+    def test_discover_latest_rejects_formal_non_numeric_tags(self) -> None:
+        releases = [{"id": 1004, "tag_name": "manager-v0.7.1", "draft": False, "prerelease": False, "assets": []}]
+
+        class ManagerOnlyOpener:
+            def open(self, request, timeout=0):
+                return _Response(json.dumps(releases).encode())
+
+        with patch("fuwu_service.github_releases.urllib.request.build_opener", return_value=ManagerOnlyOpener()):
+            with self.assertRaisesRegex(ReleaseError, "no published GitHub release") as error:
+                self.service.discover_latest_github_release("owner/repository")
+        self.assertEqual(error.exception.code, "remote_release_not_found")
 
     def test_discover_new_versions_orders_all_pages_before_fetching_manifests(self) -> None:
         releases = [

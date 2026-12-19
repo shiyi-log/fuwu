@@ -75,6 +75,7 @@
 | `POST` | `/api/deployments` | 发行读取、服务器部署、项目范围及安全连接 | 202 |
 | `GET` | `/api/deployments?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
 | `GET` | `/api/deployments/{jobId}?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
+| `GET` | `/api/deployment-records?project={id}&channel=beta&dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD` | 发行读取、服务器部署和项目范围；默认查询 beta 部署记录 | 200 |
 | `GET`、`HEAD` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
 | `GET`、`HEAD` | `/api/downloads/{project}/versions.json` | 公开；按版本号排序的 stable 发行列表 | 200 |
 | `GET`、`HEAD` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
@@ -144,6 +145,12 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 `GET /api/releases` 支持可选 `project`、`channel` 和 `verifyObjects` 查询参数。发行记录包含 `project_id`、`version`、`channel`、`repository`、`tag`、`revision`、`release_id`、`published_at`、`digest`、`manifest_key`、`status`、`latest`、`objectHeadStatus` 和 `artifacts`。`verifyObjects` 默认为 `true`，将对象存储 HEAD 返回的大小和摘要与发行记录中的预期值比对，所有对象通过时 `objectHeadStatus` 为 `verified`，任一对象检查失败时为 `unverified`。传入 `verifyObjects=false` 只读取发行元数据并省略 `objectHeadStatus`。其他值返回 HTTP 422（`invalid_verify_objects`）。两种读取方式均要求 `release.storage.read` 和项目范围权限，且无写入操作。`digest` 是规范化 manifest 字节与 `SHA256SUMS` 文件字节拼接后计算的 SHA256，用于识别完整发行输入，各制品另有独立 `sha256`。路由和列表实现位于 `fuwu_service/api.py` 和 `fuwu_service/release_service.py`。
 
 部署任务独立读取并验证选定制品。
+
+`GET /api/deployment-records` 返回项目部署表。接口默认使用 `channel=beta`，支持 `project`、`channel`、`dateFrom`、`dateTo` 和 `status` 查询参数。日期按服务端 `now_iso()` 的 UTC 日期解释，格式为 `YYYY-MM-DD`。接口要求同时拥有 `release.storage.read` 和 `release.storage.deploy`，未指定项目时只返回当前账号项目范围内的记录。
+
+每条记录对应一个部署任务，使用 `jobId` 幂等更新，包含 `deploymentDate`、`project`、`channel`、`version`、`artifact`、`targetId`、`targetName`、`status`、`progress`、`message`、`errorCode`、`sha256`、`size`、`actor`、`createdAt` 和 `updatedAt`。记录会在任务排队、运行和终态更新时同步保存，服务器名称和目标 ID 使用提交时的快照，不保存主机地址、SSH 用户、私钥或其他连接凭据。
+
+项目部署页的“每日测试版部署”表默认只展示 `status=succeeded` 的 beta 记录，并按部署日期、更新时间倒序排列。失败或进行中的记录可通过 API 传入对应的 `status` 查询。查询不触发部署，也不改变目标服务器状态。
 
 `GET /api/release-storage/status` 支持 `project` 和 `channel` 查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 

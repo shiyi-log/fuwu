@@ -231,6 +231,9 @@ class InstallationFlow(unittest.TestCase):
     def test_preview_reconciles_interrupted_manual_deployment_before_reuse(self):
         from fuwu_service import deployments
         target = self.manual_target()
+        machine = installations.machine_key(self.machines[0]["managedToken"])
+        with self.service.repository.atomic():
+            self.service.repository.conn.execute("DELETE FROM installation_jobs WHERE machine=?", (machine,))
         body = {"project": "heyue", "channel": "stable", "version": "1.2.3",
                 "artifact": self.profiles["heyue"]["artifact"], "targetId": target["id"],
                 "requestId": secrets.token_hex(16)}
@@ -242,6 +245,8 @@ class InstallationFlow(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "install_target_busy")
             # 模拟进程退出释放锁，直接预览另一项目，不先打开原项目的部署记录。
             self.assertEqual(self.request("tron")["action"], "reuse")
+            same_project = installations.plan(self.service, self.selection("heyue"), scope=None)
+            self.assertEqual((same_project["action"], same_project["instanceRef"]), ("create", ""))
             saved = self.service.repository.list_deployments("heyue", job["jobId"])[0]
             self.assertEqual((saved["status"], saved["errorCode"]), ("failed", "deploy_worker_lost"))
             submit.assert_called_once()

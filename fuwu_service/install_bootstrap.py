@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,6 +15,10 @@ def enrollment_script(profiles: dict) -> str:
     # 目标机只允许调用固定接收器。配置及接收器由系统管理员持有，部署用户不能替换。
     receiver = Path(__file__).with_name("install_receiver.py").read_text(encoding="utf-8")
     config = json.dumps(receiver_profiles(profiles), ensure_ascii=False, sort_keys=True)
+    receiver_marker = "FUWU_RECEIVER_PY_" + hashlib.sha256(receiver.encode()).hexdigest()[:16]
+    config_marker = "FUWU_PROFILES_" + hashlib.sha256(config.encode()).hexdigest()[:16]
+    if receiver_marker in receiver or config_marker in config:
+        raise ReleaseError("deploy_bootstrap_unavailable", "初始化脚本含有保留标记。", 503)
     return f"""#!/bin/sh
 set -eu
 umask 077
@@ -25,12 +30,12 @@ test ! -L /etc/fuwu-install
 install -d -o root -g root -m 0700 /etc/fuwu-install
 work=$(mktemp -d /etc/fuwu-install/.new.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-cat > "$work/receiver" <<'FUWU_RECEIVER_PY'
+cat > "$work/receiver" <<'{receiver_marker}'
 {receiver.rstrip()}
-FUWU_RECEIVER_PY
-cat > "$work/config" <<'FUWU_PROFILES'
+{receiver_marker}
+cat > "$work/config" <<'{config_marker}'
 {config}
-FUWU_PROFILES
+{config_marker}
 cat > "$work/wrapper" <<'FUWU_WRAPPER'
 #!/bin/sh
 exec /usr/bin/sudo -n -- /etc/fuwu-install/receiver "$@"

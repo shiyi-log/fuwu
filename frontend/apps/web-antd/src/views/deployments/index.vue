@@ -14,6 +14,7 @@ import { listProjectsApi } from '#/api';
 
 import DeploymentForm from './DeploymentForm.vue';
 import DeploymentHistory from './DeploymentHistory.vue';
+import DeploymentRecords from './DeploymentRecords.vue';
 import InstallationPanel from './InstallationPanel.vue';
 import { useDeploymentJobs } from './use-deployment-jobs';
 
@@ -107,6 +108,7 @@ function selectProject(id: unknown) {
     <Alert v-if="!account" show-icon type="warning" message="需要同时拥有发行读取和服务器部署权限。" />
     <Spin v-else :spinning="loading">
       <div class="flex flex-col gap-4">
+        <DeploymentRecords :projects="projects" />
         <Card>
           <div class="flex flex-wrap items-center gap-3">
             <span class="font-medium">项目</span>
@@ -127,6 +129,12 @@ function selectProject(id: unknown) {
               title="在 AWS 账号中选择区域和 Lightsail 实例"
               @click="router.push({ name: 'AwsAccounts' })"
             >从 Lightsail 导入目标</Button>
+            <Button
+              v-if="canManageAws"
+              type="primary"
+              title="在 AWS 账号中创建 Lightsail 服务器"
+              @click="router.push({ name: 'AwsAccounts' })"
+            >创建服务器</Button>
           </div>
           <Alert v-if="failed" class="mt-4" type="error" show-icon message="项目读取失败，请刷新项目重试。" />
           <Alert v-else-if="!loading && !project" class="mt-4" type="warning" show-icon

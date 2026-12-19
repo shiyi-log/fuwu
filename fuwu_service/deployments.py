@@ -251,6 +251,27 @@ def list_deployments(service: ReleaseService, project: str, job_id: str | None =
         return jobs
 
 
+def list_deployment_records(
+    service: ReleaseService,
+    *,
+    project: str | None = None,
+    project_ids: list[str] | None = None,
+    channel: str = "beta",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    with _repository(service) as repo:
+        return repo.list_deployment_records(
+            project_ids,
+            project=project,
+            channel=channel,
+            date_from=date_from,
+            date_to=date_to,
+            status=status,
+        )
+
+
 def _artifact(service: ReleaseService, job: Mapping[str, Any], *, verify: bool = False) -> dict[str, Any]:
     artifact = service.deployment_artifact(job["project"], job["channel"], job["version"], job["artifact"],
                                            verify_storage=verify)

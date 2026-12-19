@@ -20,7 +20,14 @@ from typing import Any, Callable, Mapping
 
 from .errors import ReleaseError
 from .projects import normalize_repository
-from .validation import JOB_RE, VERSION_RE, project_value, protected_job_path, safe_digest, validate_manifest
+from .validation import JOB_RE, project_value, protected_job_path, safe_digest, validate_manifest
+
+
+# Fuwu's v1 release contract uses numeric ``vMAJOR.MINOR.PATCH`` tags.  A
+# repository may also publish other formal tags (for example a management
+# application using ``manager-v0.7.1``), which must not be selected as the
+# latest Fuwu release.
+SUPPORTED_RELEASE_TAG_RE = re.compile(r"^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
 
 
 def _github_url(value: Any, *, api: bool = False) -> str:
@@ -135,11 +142,15 @@ def _is_formal_release(item: Any) -> bool:
     )
 
 
+def _is_supported_release(item: Any) -> bool:
+    return _is_formal_release(item) and bool(SUPPORTED_RELEASE_TAG_RE.fullmatch(item["tag_name"]))
+
+
 def discover_latest_release(repository: str, *, github_token: str | None = None) -> dict[str, Any]:
     """按 GitHub 列表顺序返回最近的正式发行。"""
     opener, headers = _github_release_client(repository, github_token)
     releases = _release_page(repository, opener, headers, 1)
-    release = next((item for item in releases if _is_formal_release(item)), None)
+    release = next((item for item in releases if _is_supported_release(item)), None)
     if release is None:
         raise ReleaseError("remote_release_not_found", "no published GitHub release was found", 404)
     return _discover_release(repository, opener, headers, release)
@@ -157,11 +168,9 @@ def discover_releases_after(
     for page in count(1):
         releases = _release_page(repository, opener, headers, page)
         for item in releases:
-            if not _is_formal_release(item):
+            if not _is_supported_release(item):
                 continue
             tag = item["tag_name"]
-            if not tag.startswith("v") or not VERSION_RE.fullmatch(tag[1:]):
-                continue
             version = tuple(int(part) for part in tag[1:].split("."))
             if version > minimum_version:
                 candidates.setdefault(version, item)
