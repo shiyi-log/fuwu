@@ -2,13 +2,14 @@
 
 更新时间为 2026-12-19。
 
-## 2026-12-19 Fuwu 0.2.3 发布准备
+## 2026-12-19 Fuwu 0.2.3 正式发布
 
-- PR [#15](https://github.com/shiyi-log/fuwu/pull/15) 已合入 `main`，合并提交为 `181c0fc5b1013f61e0ac7b1e5adf43ff08713a63`。内容包括安装中断恢复修复、GitHub Release 标签过滤、每日 beta 部署表和服务器部署页创建入口。
-- 候选版本按单数字进位规则从 `0.2.2` 升至 `0.2.3`。版本已同步到 `pyproject.toml`、`uv.lock`、web-antd package、前端环境文件和 Compose 镜像默认值。
+- PR [#15](https://github.com/shiyi-log/fuwu/pull/15) 已合入，代码合并提交为 `181c0fc5b1013f61e0ac7b1e5adf43ff08713a63`。版本元数据 PR [#16](https://github.com/shiyi-log/fuwu/pull/16) 合并提交为 `20936ed4344037351f87436f1dd8a1e4150610ff`。
+- `v0.2.3` 已正式发布，[CD run 50487282668](https://github.com/shiyi-log/fuwu/actions/runs/50487282668) 通过精确源码校验、全部 CI、前端构建、源码/更新包打包和 GitHub Release 发布；正式 [Release](https://github.com/shiyi-log/fuwu/releases/tag/v0.2.3) 指向合并提交。
+- 源码包 `fuwu-20936ed4344037351f87436f1dd8a1e4150610ff.tar.gz` 摘要为 `930104201c7a1f7c319f5cd30c87b30e24ab182a16dc2f6ced62ed0c16f87c27`；更新包 `fuwu-update-0.2.3.tar.gz` 摘要为 `f6b35fb90044d409f221e0891b3b786eb868300624f0d7960ea656d66bc4fa48`。从 Release 下载两个附件并按 `SHA256SUMS` 验证通过。
 - 新增的 `deployment_records` 表由 SQLite repository 启动时幂等创建和回填；没有 Django model migration。升级前仍应备份 SQLite、配置和部署凭据。
-- PR 的后端 363 passed、2 skipped、496 subtests，前端类型检查及部署 API/页面 41 项测试通过。release metadata PR、正式 CD、源码/更新包摘要及生产升级尚待验证。
-- 本次没有执行 AWS 计费实例创建、Fuwu 生产部署或生产数据写入。正式发布后仍需独立决定并执行生产升级。
+- 本地后端 365 passed、2 skipped、504 subtests，Django 检查、migration check/plan、`uv lock --check` 和 `uv build` 通过；前端 223 项业务测试、类型检查和生产构建通过。
+- 正式 CD 不会部署生产服务。本次没有执行 AWS 计费实例创建、Fuwu 生产部署或生产数据写入；生产升级和上线后部署表读回仍需单独执行。
 
 ## 2026-12-18 Fuwu 0.2.2 对象存储区域与端点校验
 
