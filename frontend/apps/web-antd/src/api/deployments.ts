@@ -31,6 +31,18 @@ export interface DeploymentJob extends Omit<DeploymentRequest, 'requestId'> {
   actor: string;
 }
 
+export interface DeploymentRecord extends Omit<DeploymentJob, 'requestId'> {
+  deploymentDate: string;
+}
+
+export interface DeploymentRecordQuery {
+  project?: string;
+  channel?: 'beta' | 'stable';
+  dateFrom?: string;
+  dateTo?: string;
+  status?: DeploymentJob['status'];
+}
+
 function validJob(job: DeploymentJob, project: string) {
   return (
     job?.project === project &&
@@ -39,6 +51,17 @@ function validJob(job: DeploymentJob, project: string) {
     Number.isFinite(job.progress) &&
     job.progress >= 0 &&
     job.progress <= 100
+  );
+}
+
+function validRecord(record: DeploymentRecord, channel: string) {
+  return (
+    !!record?.project && !!record.jobId &&
+    record.channel === channel &&
+    /^\d{4}-\d{2}-\d{2}$/.test(record.deploymentDate) &&
+    ['queued', 'running', 'succeeded', 'failed'].includes(record.status) &&
+    Number.isFinite(record.progress) && record.progress >= 0 && record.progress <= 100 &&
+    !!record.targetId && !!record.targetName && !!record.version && !!record.artifact
   );
 }
 
@@ -72,6 +95,20 @@ export async function getDeploymentsApi(project: string): Promise<DeploymentJob[
   });
   if (!Array.isArray(data?.items) || data.items.some((job) => !validJob(job, project))) {
     throw new Error('deployment_jobs_invalid');
+  }
+  return data.items;
+}
+
+export async function getDeploymentRecordsApi(
+  query: DeploymentRecordQuery = {},
+): Promise<DeploymentRecord[]> {
+  const data = await requestClient.get<{ items: DeploymentRecord[] }>('/deployment-records', {
+    params: { channel: 'beta', ...query },
+    responseReturn: 'body',
+  });
+  const channel = query.channel ?? 'beta';
+  if (!Array.isArray(data?.items) || data.items.some((record) => !validRecord(record, channel))) {
+    throw new Error('deployment_records_invalid');
   }
   return data.items;
 }

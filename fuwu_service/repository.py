@@ -88,6 +88,29 @@ class SQLiteRepository:
             CREATE INDEX IF NOT EXISTS deployments_by_project ON deployment_jobs(project_id);
             CREATE UNIQUE INDEX IF NOT EXISTS deployments_active_target
                 ON deployment_jobs(target_id) WHERE status IN ('queued', 'running');
+            CREATE TABLE IF NOT EXISTS deployment_records (
+                job_id TEXT PRIMARY KEY,
+                deployment_date TEXT NOT NULL,
+                project_id TEXT NOT NULL REFERENCES projects(id),
+                channel TEXT NOT NULL,
+                version TEXT NOT NULL,
+                artifact TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                progress INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                error_code TEXT,
+                sha256 TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS deployment_records_by_date
+                ON deployment_records(deployment_date, channel, project_id);
+            CREATE INDEX IF NOT EXISTS deployment_records_by_project
+                ON deployment_records(project_id, deployment_date);
             CREATE TABLE IF NOT EXISTS installation_jobs (
                 job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL,
                 project_id TEXT NOT NULL REFERENCES projects(id), machine TEXT NOT NULL,
@@ -122,7 +145,48 @@ class SQLiteRepository:
         for name in ("project_id", "channel", "actor", "fingerprint"):
             if name not in idempotency_columns:
                 self.conn.execute(f"ALTER TABLE idempotency ADD COLUMN {name} TEXT")
+        self._backfill_deployment_records()
         self._commit()
+
+    @staticmethod
+    def _deployment_record_values(job: Mapping[str, Any]) -> tuple[Any, ...] | None:
+        required = (
+            "jobId", "project", "channel", "version", "artifact", "targetId", "targetName",
+            "status", "progress", "message", "sha256", "size", "actor", "createdAt", "updatedAt",
+        )
+        if any(key not in job for key in required):
+            return None
+        updated_at = str(job["updatedAt"])
+        deployment_date = updated_at[:10]
+        if len(deployment_date) != 10 or deployment_date[4] != "-" or deployment_date[7] != "-":
+            deployment_date = str(job["createdAt"])[:10]
+        return (
+            str(job["jobId"]), deployment_date, str(job["project"]), str(job["channel"]),
+            str(job["version"]), str(job["artifact"]), str(job["targetId"]), str(job["targetName"]),
+            str(job["status"]), int(job["progress"]), str(job["message"]), job.get("errorCode"),
+            str(job["sha256"]), int(job["size"]), str(job["actor"]), str(job["createdAt"]), updated_at,
+        )
+
+    def _upsert_deployment_record(self, job: Mapping[str, Any]) -> None:
+        values = self._deployment_record_values(job)
+        if values is None:
+            return
+        self.conn.execute(
+            "INSERT INTO deployment_records(job_id,deployment_date,project_id,channel,version,artifact,target_id,target_name,status,progress,message,error_code,sha256,size,actor,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(job_id) DO UPDATE SET deployment_date=excluded.deployment_date,project_id=excluded.project_id,channel=excluded.channel,version=excluded.version,artifact=excluded.artifact,target_id=excluded.target_id,target_name=excluded.target_name,status=excluded.status,progress=excluded.progress,message=excluded.message,error_code=excluded.error_code,sha256=excluded.sha256,size=excluded.size,actor=excluded.actor,created_at=excluded.created_at,updated_at=excluded.updated_at",
+            values,
+        )
+
+    def _backfill_deployment_records(self) -> None:
+        rows = self.conn.execute("SELECT job_json FROM deployment_jobs")
+        for row in rows:
+            try:
+                job = json.loads(row["job_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(job, Mapping):
+                self._upsert_deployment_record(job)
 
     def ensure_project(self, project_id: str, *, name: str | None = None, repository: str = "") -> dict[str, Any]:
         project_id = project_value(validate_project_id, project_id)
@@ -289,6 +353,7 @@ class SQLiteRepository:
             )
             if cursor.rowcount != 1:
                 raise ReleaseError("deployment_inactive", "deployment is no longer active", 409)
+        self._upsert_deployment_record(job)
         if job["status"] != "running":
             self.audit_event(
                 "deploy", project_id=job["project"], version=job["version"], channel=job["channel"],
@@ -296,6 +361,46 @@ class SQLiteRepository:
                 details={key: job[key] for key in ("jobId", "artifact", "sha256", "status", "progress", "errorCode")},
             )
         self._commit()
+
+    def list_deployment_records(
+        self,
+        project_ids: Iterable[str] | None = None,
+        *,
+        project: str | None = None,
+        channel: str = "beta",
+        date_from: str | None = None,
+        date_to: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        predicates: list[str] = ["channel=?"]
+        args: list[Any] = [validate_channel(channel)]
+        if project is not None:
+            predicates.append("project_id=?")
+            args.append(project_value(validate_project_id, project))
+        elif project_ids is not None:
+            ids = sorted({project_value(validate_project_id, value) for value in project_ids})
+            if not ids:
+                return []
+            predicates.append("project_id IN (" + ",".join("?" for _ in ids) + ")")
+            args.extend(ids)
+        if date_from is not None:
+            predicates.append("deployment_date>=?")
+            args.append(date_from)
+        if date_to is not None:
+            predicates.append("deployment_date<=?")
+            args.append(date_to)
+        if status is not None:
+            predicates.append("status=?")
+            args.append(status)
+        rows = self.conn.execute(
+            "SELECT job_id AS jobId, deployment_date AS deploymentDate, project_id AS project, channel, version, artifact, "
+            "target_id AS targetId, target_name AS targetName, status, progress, message, error_code AS errorCode, "
+            "sha256, size, actor, created_at AS createdAt, updated_at AS updatedAt "
+            "FROM deployment_records WHERE " + " AND ".join(predicates) +
+            " ORDER BY deployment_date DESC, updated_at DESC, job_id DESC",
+            args,
+        )
+        return [dict(row) for row in rows]
 
     def list_audit(self, project_id: str | None = None, limit: int = 100, channel: str | None = None) -> list[dict[str, Any]]:
         predicates, args = [], []

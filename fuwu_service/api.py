@@ -11,7 +11,7 @@ from typing import Any, Mapping
 from . import auth, aws_accounts, managed_servers
 from .administration import administration_store
 from .deployments import (deployment_inventory, import_lightsail_target, lightsail_profiles,
-                          list_deployments, queue_deployment, remove_lightsail_target)
+                          list_deployment_records, list_deployments, queue_deployment, remove_lightsail_target)
 from .errors import ReleaseError
 from .rbac import RBAC
 from .release_service import ReleaseService
@@ -73,6 +73,18 @@ def _allowed_project(rbac: RBAC, authorization: str | None, value: Any) -> str:
     if not isinstance(value, str) or not PROJECT_RE.fullmatch(value):
         raise ReleaseError("invalid_project", "project identifier is invalid", 422)
     rbac.require_project(authorization, value)
+    return value
+
+
+def _deployment_date(value: str | None, *, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ReleaseError("invalid_query", f"{field} must be YYYY-MM-DD", 422)
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ReleaseError("invalid_query", f"{field} must be YYYY-MM-DD", 422) from None
     return value
 
 
@@ -403,6 +415,26 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 200, remove_lightsail_target(service, project_id, target_id, actor=actor, request_id=request_id)
             else:
                 raise ReleaseError("invalid_lightsail_instance", "请检查部署目标请求参数。", 422)
+        elif path == "/api/deployment-records" and method == "GET":
+            category, action, route = "release", "deployment_records", path
+            rbac.require(authorization, "release.storage.read")
+            rbac.require(authorization, "release.storage.deploy")
+            allowed = {"project", "channel", "dateFrom", "dateTo", "status"}
+            if set(query) - allowed:
+                raise ReleaseError("invalid_query", "deployment record query is invalid", 422)
+            project_id = _allowed_project(rbac, authorization, query["project"]) if query.get("project") else None
+            channel = validate_channel(query.get("channel", "beta"))
+            date_from = _deployment_date(query.get("dateFrom"), field="dateFrom")
+            date_to = _deployment_date(query.get("dateTo"), field="dateTo")
+            if date_from and date_to and date_from > date_to:
+                raise ReleaseError("invalid_query", "dateFrom must not be after dateTo", 422)
+            status_filter = query.get("status")
+            if status_filter is not None and status_filter not in {"queued", "running", "succeeded", "failed"}:
+                raise ReleaseError("invalid_query", "deployment status is invalid", 422)
+            code, response = 200, {"items": list_deployment_records(
+                service, project=project_id, project_ids=rbac.project_scope(authorization),
+                channel=channel, date_from=date_from, date_to=date_to, status=status_filter,
+            )}
         elif match := re.fullmatch(r"/api/deployments(?:/(targets|[0-9a-f]{32}))?", path):
             endpoint = match[1]
             category, action, route = "release", "deployments", "/api/deployments"

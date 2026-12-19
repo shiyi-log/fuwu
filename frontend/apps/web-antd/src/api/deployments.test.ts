@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createDeploymentApi,
+  getDeploymentRecordsApi,
   getDeploymentTargetsApi,
   getDeploymentsApi,
   removeDeploymentTargetApi,
@@ -45,6 +46,21 @@ describe('服务器部署接口', () => {
     await expect(getDeploymentsApi('demo')).resolves.toEqual([job]);
     expect(client.get).toHaveBeenNthCalledWith(1, '/deployments/targets', { ...options, timeout: 25_000 });
     expect(client.get).toHaveBeenNthCalledWith(2, '/deployments', options);
+  });
+
+  it('按日期读取每日测试版部署记录', async () => {
+    const record = { ...job, channel: 'beta', deploymentDate: '2026-12-19' };
+    client.get.mockResolvedValueOnce({ items: [record] });
+    await expect(getDeploymentRecordsApi({ project: 'demo', dateFrom: '2026-12-19' })).resolves.toEqual([record]);
+    expect(client.get).toHaveBeenCalledExactlyOnceWith('/deployment-records', {
+      params: { channel: 'beta', project: 'demo', dateFrom: '2026-12-19' },
+      responseReturn: 'body',
+    });
+  });
+
+  it('拒绝无效的每日部署记录', async () => {
+    client.get.mockResolvedValueOnce({ items: [{ ...job, channel: 'beta', deploymentDate: 'not-a-date' }] });
+    await expect(getDeploymentRecordsApi()).rejects.toThrow('deployment_records_invalid');
   });
 
   it('失效目标单独返回，拒绝跨项目、非导入和重复标识的失效目标', async () => {
