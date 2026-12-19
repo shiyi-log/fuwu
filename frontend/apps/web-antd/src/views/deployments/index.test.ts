@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   createInstallationApi: vi.fn(),
   getDeploymentTargetsApi: vi.fn(),
   getDeploymentsApi: vi.fn(),
+  getDeploymentRecordsApi: vi.fn(),
   createDeploymentApi: vi.fn(),
   removeDeploymentTargetApi: vi.fn(),
   listProjectsApi: vi.fn(),
@@ -76,6 +77,15 @@ vi.mock('ant-design-vue', async () => {
         onChange: (event: Event) => emit('update:value', (event.target as HTMLSelectElement).value),
       }, [h('option', { value: '' }), ...props.options.map((option: any) =>
         h('option', { value: option.value, disabled: option.disabled }, option.label))]),
+    }),
+    Input: defineComponent({
+      props: ['value', 'type'],
+      emits: ['update:value'],
+      setup: (props, { emit }) => () => h('input', {
+        type: props.type || 'text',
+        value: props.value || '',
+        onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value),
+      }),
     }),
     Progress: defineComponent({
       props: ['percent'],
@@ -154,6 +164,7 @@ beforeEach(() => {
   api.getReleaseListApi.mockResolvedValue([release, { ...release, version: '0.1.1', status: 'draft' }]);
   api.getDeploymentTargetsApi.mockResolvedValue(targetList(target, { ...target, channel: 'beta', id: 'preview' }));
   api.getDeploymentsApi.mockResolvedValue([]);
+  api.getDeploymentRecordsApi.mockResolvedValue([]);
   api.getInstallationsApi.mockResolvedValue([]);
   api.createDeploymentApi.mockResolvedValue(job);
 });
@@ -171,6 +182,8 @@ describe('服务器部署', () => {
     await flush();
     button('从 Lightsail 导入目标').click();
     expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'AwsAccounts' });
+    button('创建服务器').click();
+    expect(push).toHaveBeenLastCalledWith({ name: 'AwsAccounts' });
     expect(api.createDeploymentApi).not.toHaveBeenCalled();
   });
 
@@ -475,7 +488,7 @@ describe('服务器部署', () => {
     expect(host.textContent).toContain('部署中');
     permissions.value = ['release.storage.read'];
     await flush(6000);
-    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(3);
+    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(2);
     expect(host.textContent).not.toContain('新加坡节点');
   });
 });
