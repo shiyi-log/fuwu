@@ -27,16 +27,18 @@
 | `0.2.0` | 发行标签 `v0.2.0` | 2026-12-18 | 无新增数据库迁移；已有内存发行对象须在重启前迁移和校验 | 管理员读取设置时新增 `storage.destinationLocked`，保留原 S3 目标的凭据轮换 | 回归覆盖 Endpoint 填写、锁定状态、重复提交、凭据清空和错误提示 |
 | `0.2.1` | 发行标签 `v0.2.1` | 2026-12-18 | 无数据库迁移；不改变现有存储对象 | 对象存储拒绝 AWS 中国区 `cn-*`，Lightsail 区域与部署接口保持兼容 | [正式发行](https://github.com/shiyi-log/fuwu/releases/tag/v0.2.1) |
 | `0.2.2` | 补丁版本 `v0.2.2` | 2026-12-18 | 无新增数据库迁移，旧中国区目标须在升级前处理 | 区域及显式 Endpoint 均受中国区限制，未锁定表单可直接纠正输入 | 见[发行说明](releases/0.2.2.md)中的升级核对项 |
-| `0.2.3` | 发布候选；待正式标签和 CD | 2026-12-19（准备） | SQLite 启动时新增 `deployment_records` 表与索引，并回填现有部署任务 | 新增 beta 项目部署记录查询；其他发行和安装接口保持兼容 | PR #15 已合并；发布提交 CI/CD、资产摘要和线上升级待验证 |
+| `0.2.3` | 已发布 `v0.2.3` | 2026-12-19 | SQLite 启动时新增 `deployment_records` 表与索引，并回填现有部署任务 | 新增 beta 项目部署记录查询；其他发行和安装接口保持兼容 | 合并提交 `20936ed`；CD run `50487282668` 成功；源码包、更新包 SHA-256 与 `SHA256SUMS` 一致 |
 
-## 0.2.3 项目部署记录和安装恢复（发布候选，2026-12-19）
+## 0.2.3 项目部署记录和安装恢复（2026-12-19）
 
 - 修复安装中断后的目标占用判断，收紧安装脚本、接收器路径和机器锁边界；忽略不符合 Fuwu 数字版本契约的 GitHub Release 标签。
 - 新增 `deployment_records` SQLite 表与 `GET /api/deployment-records`，按 `jobId` 幂等更新，并回填既有部署任务。服务端日期字段按 UTC 记录。
 - “每日测试版部署”表展示 beta 成功记录，可按项目和 UTC 日期范围筛选。数据不会自动轮询，部署完成后可手动刷新。
 - 服务器部署页增加跳转至 AWS 账号页的“创建服务器”入口。创建实例仍须人工核对套餐并确认费用。
 - 该版本候选没有 Django model 迁移。生产升级会由仓库启动时幂等创建领域 SQLite 表并回填记录。
-- 正式标签 `v0.2.3`、CD、源码包与更新包 `SHA256SUMS` 以及生产升级结果待完成后补录。
+- PR [#15](https://github.com/shiyi-log/fuwu/pull/15) 已合并，版本元数据 PR [#16](https://github.com/shiyi-log/fuwu/pull/16) 已合并。正式标签 `v0.2.3` 指向 `20936ed4344037351f87436f1dd8a1e4150610ff`；[CD run 50487282668](https://github.com/shiyi-log/fuwu/actions/runs/50487282668) 全部成功，正式 [GitHub Release](https://github.com/shiyi-log/fuwu/releases/tag/v0.2.3) 已发布。
+- 源码包 `fuwu-20936ed4344037351f87436f1dd8a1e4150610ff.tar.gz` SHA-256 为 `930104201c7a1f7c319f5cd30c87b30e24ab182a16dc2f6ced62ed0c16f87c27`；更新包 `fuwu-update-0.2.3.tar.gz` SHA-256 为 `f6b35fb90044d409f221e0891b3b786eb868300624f0d7960ea656d66bc4fa48`。从 Release 下载两个附件并按 `SHA256SUMS` 验证通过。
+- 正式 CD 不会部署生产服务。本次没有执行 AWS 计费实例创建、Fuwu 生产部署或生产数据写入；生产升级和上线后部署表读回仍需单独执行。
 
 ## 0.2.2 对象存储区域和 Endpoint 校验（2026-12-18）
 
