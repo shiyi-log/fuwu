@@ -1,7 +1,6 @@
 """通过本机替身校验一键安装的 SSH 传输协议，不连接云服务器。"""
 import dataclasses
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +9,7 @@ from unittest.mock import patch
 from fuwu_service import install_transport
 from fuwu_service.errors import ReleaseError
 from fuwu_service.ssh_deploy import DeployTarget
+from tests.local_python import start_local_python
 
 
 PROFILE = "a" * 64
@@ -30,7 +30,6 @@ class InstallTransportTests(unittest.TestCase):
         self.source.seek(0)
         self.meta = dict(version="1.13.0", artifact="tron-python-1.13.0.tar.gz", sha256="b" * 64, size=4,
                          revision="c" * 40, profile_hash=PROFILE)
-        self.start_local = subprocess.Popen
         self.ssh = self.enterContext(patch.object(install_transport.subprocess, "Popen", side_effect=self.reply))
         self.output = b""
         self.returncode = 0
@@ -38,7 +37,7 @@ class InstallTransportTests(unittest.TestCase):
     def reply(self, _command, **options):
         # 保留真实管道、标准输入和进程回收，明确只启动本机测试子进程。
         script = "import sys;sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]));sys.exit(int(sys.argv[2]))"
-        return self.start_local([sys.executable, "-I", "-c", script, self.output.hex(), str(self.returncode)], **options)
+        return start_local_python(["-c", script, self.output.hex(), str(self.returncode)], **options)
 
     def probe(self):
         return install_transport.probe(self.target, PROFILE)
@@ -76,6 +75,7 @@ class InstallTransportTests(unittest.TestCase):
             self.assertEqual(options["stderr"], subprocess.DEVNULL)
             self.assertFalse(options.get("shell"))
             self.assertNotIn("SSH_AUTH_SOCK", options["env"])
+            self.assertNotIn("LD_LIBRARY_PATH", options["env"])
 
     def test_probe_only_accepts_explicit_state_with_successful_exit(self):
         for value in ("occupied", "busy", "incompatible"):
@@ -127,7 +127,7 @@ class InstallTransportTests(unittest.TestCase):
         ):
             def stalled(_command, **options):
                 script = f"import os,time;{action};time.sleep(5)"
-                self.process = self.start_local([sys.executable, "-I", "-c", script], **options)
+                self.process = start_local_python(["-c", script], **options)
                 return self.process
 
             with self.subTest(error=error), patch.multiple(install_transport, _PROBE_TIMEOUT=limit, _INSTALL_TIMEOUT=limit):

@@ -24,6 +24,7 @@ from django.test import Client
 from fuwu_service import ssh_deploy
 from fuwu_service.administration import AdministrationStore
 from fuwu_service.core import MemoryObjectStore, ReleaseService, SQLiteRepository
+from tests.local_python import start_local_python
 
 
 class DeploymentRoundtripTests(unittest.TestCase):
@@ -119,8 +120,8 @@ class DeploymentRoundtripTests(unittest.TestCase):
             ])
             ready.set()
             self.assertTrue(resume.wait(5))
-            return subprocess.Popen(
-                [sys.executable, "-I", str(self.receiver), *command[-6:]],
+            return start_local_python(
+                [str(self.receiver), *command[-6:]],
                 stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env={"PATH": str(Path(sys.executable).parent)},
             )

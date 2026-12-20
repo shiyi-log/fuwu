@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          files=(README.md PROJECT_LEDGER.md docs/API.md docs/DEPLOYMENT.md docs/PUBLISH_CONSISTENCY.md docs/VERSION_HISTORY.md docs/releases/*.md)
+          files=(README.md PROJECT_LEDGER.md docs/API.md docs/DEPLOYMENT.md docs/PUBLISH_CONSISTENCY.md docs/TESTING.md docs/VERSION_HISTORY.md docs/releases/*.md)
           for file in "${files[@]}"; do
             test -f "$file" || { echo "Missing documentation: $file" >&2; exit 1; }
             grep -q '^# ' "$file" || { echo "Missing H1 heading: $file" >&2; exit 1; }
@@ -102,6 +102,14 @@ jobs:
           uv run python manage.py check
           uv run python manage.py makemigrations --check --dry-run
           uv run python manage.py migrate --plan
+
+      - name: Check documented pytest selectors
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t selectors < <(grep -oE 'tests/test_[[:alnum:]_]+\.py(::[[:alnum:]_]+)*' docs/TESTING.md | sort -u)
+          test "${#selectors[@]}" -gt 0
+          uv run pytest --collect-only -q "${selectors[@]}"
 
       - name: Run backend tests
         run: uv run pytest -q

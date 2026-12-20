@@ -4,11 +4,11 @@
 
 ## 1. 开发基线
 
-开发前先从组织仓库主线获取最新代码。个人功能分支推送到个人仓库，再向组织仓库的 `main` 提交 Pull Request。
+开发前先从组织仓库主线获取最新代码。下面以 `codex/example-change` 为例，实际使用时替换为本次任务的分支名。个人功能分支推送到个人仓库，再向组织仓库的 `main` 提交 Pull Request。
 
 ```bash
 git fetch work main
-git switch -c codex/<feature> work/main
+git switch --no-track -c codex/example-change work/main
 ```
 
 当前仓库的远程约定如下。
@@ -31,7 +31,7 @@ uv sync --frozen --all-extras
 检查当前 Python 版本和锁文件状态。
 
 ```bash
-python3 --version
+uv run --frozen python --version
 uv lock --check
 ```
 
@@ -50,8 +50,16 @@ uv run --frozen --all-extras pytest -q
 ```bash
 uv run --frozen --all-extras pytest -q tests/test_deployments.py
 uv run --frozen --all-extras pytest -q tests/test_deployment_records.py
-uv run --frozen --all-extras pytest -q tests/test_api.py::ApiTests::test_health
+uv run --frozen --all-extras pytest -q tests/test_api.py::DjangoApiTests::test_auth_health_and_publish_routes
 ```
+
+运行安装、部署和 SSH 回执的离线回归测试。
+
+```bash
+uv run --frozen --all-extras pytest -q tests/test_local_python.py tests/test_install_transport.py tests/test_ssh_deploy.py tests/test_deployment_roundtrip.py
+```
+
+这些测试用本机 Python 子进程模拟 SSH。部分 Linux 运行器依赖 `LD_LIBRARY_PATH` 加载 `libpython`。如果子进程以 127 退出且没有回执，先检查解释器能否启动。只有测试替身会补入这个变量，真实 SSH 进程仍使用受限环境。
 
 ## 4. Django 和仓库检查
 
@@ -125,7 +133,7 @@ pnpm --filter @vben/web-antd typecheck
 pnpm --filter @vben/web-antd build
 ```
 
-PR 必须等待仓库 CI 和 `PR Agent - Review` 完成。只有当前 PR head 的检查结果才有效。旧 PR 或旧提交上的检查不能替代当前 head 的检查。
+PR 必须等待组织仓库 CI 和 `PR Agent - Review` 完成。核对检查对应的 PR 最新提交或 GitHub 为该提交生成的测试合并结果。需要 Shiyi PR Agent 复审时，在 PR 评论中单独发送 `/review`，再确认检查结论和对应提交。
 
 ## 8. 版本发布验证
 
@@ -147,12 +155,12 @@ PR 必须等待仓库 CI 和 `PR Agent - Review` 完成。只有当前 PR head �
 python3 scripts/check_release_version.py
 ```
 
-Fuwu 使用三段数字版本和 `vX.Y.Z` 标签。标签必须指向已经合入 `origin/main` 的精确提交。推送标签后，CD 会重新运行 CI，生成源码包、在线更新包和 `SHA256SUMS`，再创建 GitHub Release。
+Fuwu 使用三段数字版本和 `vX.Y.Z` 标签。组织仓库的发行标签必须指向已合入 `shiyi-work/fuwu` 主线的精确提交。本机通过 `work/main` 核对，组织仓库的 CD 任务通过其检出目录中的 `origin/main` 核对。推送标签后，CD 会重新运行 CI，生成源码包、在线更新包和 `SHA256SUMS`，再创建 GitHub Release。
 
 发布完成后下载所有正式资产并核对摘要。
 
 ```bash
-gh release download vX.Y.Z --repo shiyi-log/fuwu \
+gh release download vX.Y.Z --repo shiyi-work/fuwu \
   --pattern 'fuwu-*.tar.gz' \
   --pattern 'SHA256SUMS' \
   --dir /tmp/fuwu-release-check

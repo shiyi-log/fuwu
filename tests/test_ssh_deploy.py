@@ -3,7 +3,6 @@ import dataclasses
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,11 +11,11 @@ from unittest.mock import patch
 from fuwu_service.errors import ReleaseError
 from fuwu_service import ssh_deploy
 from fuwu_service.ssh_deploy import load_targets, send_artifact, validate_artifact_name
+from tests.local_python import start_local_python
 
 
 class SSHDeployTests(unittest.TestCase):
     def setUp(self):
-        self.start_local = subprocess.Popen
         self.run_ssh = self.enterContext(patch("fuwu_service.ssh_deploy.subprocess.Popen"))
         self.run_ssh.side_effect = self.local_reply
         self.output = b"FUWU_DEPLOY_OK\n"
@@ -46,9 +45,7 @@ class SSHDeployTests(unittest.TestCase):
     def local_reply(self, _command, **options):
         # 执行固定的本地替身，保留真实的文件输入、管道与进程回收行为。
         program = "import os,sys; os.write(1, bytes.fromhex(sys.argv[1])); sys.exit(int(sys.argv[2]))"
-        self.process = self.start_local(
-            [sys.executable, "-I", "-c", program, self.output.hex(), str(self.returncode)], **options,
-        )
+        self.process = start_local_python(["-c", program, self.output.hex(), str(self.returncode)], **options)
         return self.process
 
     def write_targets(self, *rows):
@@ -154,6 +151,7 @@ class SSHDeployTests(unittest.TestCase):
                 self.assertEqual(options["stderr"], subprocess.DEVNULL)
                 self.assertEqual(ssh_deploy._SSH_TIMEOUT, 600)
                 self.assertNotIn("SSH_AUTH_SOCK", options["env"])
+                self.assertNotIn("LD_LIBRARY_PATH", options["env"])
 
     def test_invalid_metadata_or_target_never_starts_ssh(self):
         target, = load_targets()
@@ -200,7 +198,7 @@ class SSHDeployTests(unittest.TestCase):
             with self.subTest(action=action), patch.object(ssh_deploy, "_SSH_TIMEOUT", timeout):
                 def stalled_receiver(_command, **options):
                     program = f"import os,time; {action}; time.sleep(5)"
-                    self.process = self.start_local([sys.executable, "-I", "-c", program], **options)
+                    self.process = start_local_python(["-c", program], **options)
                     return self.process
 
                 self.run_ssh.side_effect = stalled_receiver
