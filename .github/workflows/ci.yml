@@ -20,6 +20,19 @@ on:
         type: boolean
         default: false
 
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Exact commit, branch, or tag to validate"
+        required: false
+        type: string
+        default: ""
+      build_release_artifact:
+        description: "Archive the built frontend for the release workflow"
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -35,7 +48,7 @@ env:
 jobs:
   repository:
     name: Repository and documentation
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.repository == 'shiyi-work/fuwu' && github.actor == 'shiyi-log' && github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.source_ref == '' && fromJSON('["self-hosted", "Linux", "X64", "cloud", "lightsail"]')) || fromJSON('["ubuntu-latest"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -65,7 +78,7 @@ jobs:
 
   backend:
     name: Backend tests and Django checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.repository == 'shiyi-work/fuwu' && github.actor == 'shiyi-log' && github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.source_ref == '' && fromJSON('["self-hosted", "Linux", "X64", "cloud", "lightsail"]')) || fromJSON('["ubuntu-latest"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -95,7 +108,7 @@ jobs:
 
   proxy:
     name: Proxy and download contract
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.repository == 'shiyi-work/fuwu' && github.actor == 'shiyi-log' && github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.source_ref == '' && fromJSON('["self-hosted", "Linux", "X64", "cloud", "lightsail"]')) || fromJSON('["ubuntu-latest"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -107,7 +120,7 @@ jobs:
 
   frontend:
     name: Frontend tests, typecheck, and build
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.repository == 'shiyi-work/fuwu' && github.actor == 'shiyi-log' && github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.source_ref == '' && fromJSON('["self-hosted", "Linux", "X64", "cloud", "lightsail"]')) || fromJSON('["ubuntu-latest"]') }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
