@@ -42,6 +42,8 @@ uv run --frozen python -m fuwu_service.accounts bootstrap-config --database "$FU
 
 **从 0.2.3 及更早版本升级**。旧版更新器只查询原仓库，不能自动发现组织仓库的首个版本。由宿主操作员按下方 bootstrap 的保护要求完成一次切换。已有托管安装保留现有服务单元、配置和静态目录链接，先核对组织标签解析出的提交、正式附件的 `SHA256SUMS` 和 `fuwu-update.json`，备份 SQLite 和配置，在独立版本目录安装锁定依赖。确认无活动任务后原子切换 `current`，只重启 Fuwu 服务。检查版本、静态资源、登录及项目范围，并确认系统更新页能读取组织 Release。失败时先切回原版本并复查健康状态，避免覆盖切换后的业务数据。此次手动迁移不会生成在线更新任务。
 
+自 0.2.5 起，托管的 `fuwu-server` 在启动时核对安装根、当前版本和虚拟环境路径。若 `.venv/.lock` 是当前服务用户所有的单链接空普通文件且存在组写或其他用户写权限，启动过程将其设为仅属主可读写的 `0600`。异常文件保留原状并记录警告，后续升级仍执行完整目录预检。升级后请核实 `current`、健康版本、任务状态及自动创建的 `data/backups/fuwu-<jobId>.sqlite3`，并确认新版本目录能通过下一次升级预检。
+
 管理台“系统更新”页面由 `fuwu.update.manage` 权限保护。页面用 `GET /api/system-update` 检查最新正式 Release；确认后通过 HTTPS `POST /api/system-update` 提交版本 tag，并轮询 `/api/system-update/jobs/{jobId}` 显示下载、校验、备份、切换、重启及健康检查状态。每个正式 GitHub Release 包含由同一 `SOURCE_SHA` 构建的 `fuwu-update-X.Y.Z.tar.gz`，以及列出源码包和更新包摘要的 `SHA256SUMS`。更新包根目录固定包含 `fuwu-update.json`、`.python-version`、`manage.py`、`pyproject.toml`、`uv.lock`、`config/`、`fuwu_service/`、`release_api/` 和构建后的 `frontend/apps/web-antd/dist/`；清单中的 `formatVersion=1`、`project=fuwu`、`version`、`tag`、`revision` 必须分别与 Release 及精确提交一致。
 
 在线更新时会从 GitHub 精确标签引用解析 40 位提交 SHA，附注标签需要逐层解析至提交。更新包中的 `revision` 必须与该提交一致。失败时仅清理本任务创建且仍能确认归属的目录，回滚未通过健康检查时保留新旧版本。

@@ -672,6 +672,37 @@ def _health_port() -> str:
     return port
 
 
+def protect_managed_uv_lock() -> None:
+    """仅收紧当前托管解释器的 uv 空锁文件，兼容旧更新器安装的新版本。"""
+    if not os.environ.get("FUWU_INSTALL_ROOT"):
+        return
+    root = _install_root()
+    release = root / "releases" / f"v{__version__}"
+    venv = release / ".venv"
+    current = root / "current"
+    if not current.is_symlink() or current.resolve() != release or Path(sys.prefix).resolve() != venv:
+        return
+    for directory in (root, release.parent, release, venv):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise OSError("unprotected managed directory")
+
+    # uv 可能将该文件建为 0666。用同一文件描述符检查和收紧权限，不修改链接目标。
+    try:
+        fd = os.open(venv / ".lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_size != 0):
+            raise OSError("unexpected uv lock file")
+        if info.st_mode & 0o022:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def _preflight_install(install_root: Path) -> tuple[str, str]:
     releases = install_root / "releases"
     current = install_root / "current"

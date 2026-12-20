@@ -2,6 +2,11 @@
 
 更新时间为 2026-12-20（UTC）。
 
+## 2026-12-20（UTC）Fuwu 0.2.5 在线升级准备
+
+- 在 0.2.4 基线上准备 `v0.2.5`。本地复现 `uv` 创建的空锁文件权限影响连续升级的问题。托管服务启动时仅处理当前虚拟环境下符合条件的空锁文件，未放宽更新预检。
+- 更新器和管理接口定向测试 51 项通过。无数据库迁移和 API 变更。正式发布、管理台升级、自动备份和线上登录须根据实际结果分别记录。
+
 ## 2026-12-20（UTC）Fuwu 0.2.4 正式发布与生产验收
 
 - [认证改动 #4](https://github.com/shiyi-work/fuwu/pull/4) 和[发行 PR #5](https://github.com/shiyi-work/fuwu/pull/5) 已合并。[正式标签 v0.2.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.4) 指向 `a62e6f33d447486f6d763e777a234565d2fa5696`，由[组织 CD](https://github.com/shiyi-work/fuwu/actions/runs/50690791155) 于 2026-12-20 22:51:55 UTC 发布。

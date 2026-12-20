@@ -31,6 +31,7 @@ from .release_polling import run_release_polling
 from .release_service import ReleaseService
 from .repository import SQLiteRepository
 from .storage_settings import build_managed_store
+from .system_update import protect_managed_uv_lock
 from .transport import is_encrypted_transport, is_secure_transport
 
 
@@ -291,6 +292,11 @@ class ApiHandler(BaseHTTPRequestHandler):
 
 def serve(host: str | None = None, port: int | None = None) -> None:
     logger = setup_logging()
+    try:
+        protect_managed_uv_lock()
+    except (OSError, RuntimeError, ReleaseError):
+        # 保持当前版本可用，后续升级仍须通过完整目录预检。
+        logger.warning("无法确认托管虚拟环境锁文件权限，请在下次系统更新前检查")
     host = host or os.environ.get("FUWU_HOST", "0.0.0.0")
     port = port or int(os.environ.get("FUWU_PORT", "8088"))
     service = build_service()

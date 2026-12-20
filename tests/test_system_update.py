@@ -7,6 +7,7 @@ import os
 import sqlite3
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -343,6 +344,79 @@ class SystemUpdateTests(unittest.TestCase):
             target.chmod(0o666)
             with self.assertRaisesRegex(OSError, "symlink target is unprotected"):
                 _require_protected_path(link)
+
+
+class ManagedRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        release = self.root / "releases" / f"v{__version__}"
+        self.venv = release / ".venv"
+        self.venv.mkdir(parents=True)
+        (self.root / "current").symlink_to(release)
+        self.lock = self.venv / ".lock"
+        self.enterContext(patch.dict(os.environ, {"FUWU_INSTALL_ROOT": str(self.root)}))
+        self.enterContext(patch.object(sys, "prefix", str(self.root / "current/.venv")))
+
+    def test_managed_uv_lock_no_longer_blocks_next_update(self):
+        self.lock.touch()
+        self.lock.chmod(0o666)
+        with self.assertRaises(OSError):
+            _require_protected_tree(self.venv.parent)
+        system_update.protect_managed_uv_lock()
+        system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o600)
+        _require_protected_tree(self.venv.parent)
+
+    def test_missing_lock_and_unmanaged_runtime_are_untouched(self):
+        system_update.protect_managed_uv_lock()
+        self.assertFalse(self.lock.exists())
+        self.lock.touch()
+        self.lock.chmod(0o666)
+        with patch.dict(os.environ, {"FUWU_INSTALL_ROOT": ""}):
+            system_update.protect_managed_uv_lock()
+        with patch.object(sys, "prefix", str(self.root / "other")):
+            system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o666)
+
+    def test_group_writable_lock_without_owner_bits_keeps_owner_access(self):
+        # 非 root 测试进程预先打开文件，模拟托管服务能打开 0022 锁文件的条件。
+        with self.lock.open("x+b") as handle:
+            os.fchmod(handle.fileno(), 0o022)
+            with patch.object(system_update.os, "open", return_value=os.dup(handle.fileno())):
+                system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o600)
+        with self.lock.open("r+b") as handle:
+            self.assertEqual(handle.read(), b"")
+        _require_protected_tree(self.venv.parent)
+
+    def test_server_startup_prepares_lock_before_starting_service(self):
+        from fuwu_service import server
+
+        self.lock.touch()
+        self.lock.chmod(0o666)
+        with (patch.object(server, "setup_logging"),
+              patch.object(server, "build_service", side_effect=RuntimeError("stop before listen"))):
+            with self.assertRaisesRegex(RuntimeError, "stop before listen"):
+                server.serve()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o600)
+
+    def test_does_not_change_linked_or_nonempty_files(self):
+        target = self.root / "other"
+        target.touch()
+        target.chmod(0o666)
+        self.lock.symlink_to(target)
+        with self.assertRaises(OSError):
+            system_update.protect_managed_uv_lock()
+        self.lock.unlink()
+        os.link(target, self.lock)
+        with self.assertRaises(OSError):
+            system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o666)
+        target.unlink()
+        self.lock.write_bytes(b"held")
+        with self.assertRaises(OSError):
+            system_update.protect_managed_uv_lock()
+        self.assertEqual(stat.S_IMODE(self.lock.stat().st_mode), 0o666)
 
 
 class UpdateWorkerTests(unittest.TestCase):
