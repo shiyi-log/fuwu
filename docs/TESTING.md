@@ -1,0 +1,196 @@
+# Fuwu 测试说明
+
+本文说明 Fuwu 在 Mac mini 本地开发、Pull Request、正式发布和生产升级阶段使用的测试流程。
+
+## 1. 开发基线
+
+开发前先从组织仓库主线获取最新代码。个人功能分支推送到个人仓库，再向组织仓库的 `main` 提交 Pull Request。
+
+```bash
+git fetch work main
+git switch -c codex/<feature> work/main
+```
+
+当前仓库的远程约定如下。
+
+```text
+origin  https://github.com/shiyi-log/fuwu.git
+work    https://github.com/shiyi-work/fuwu.git
+```
+
+本地开发不直接在 `main` 上提交业务代码。开始新任务前确认工作区没有未提交改动，或先将已有改动保存到独立分支或 stash。
+
+## 2. Python 环境
+
+项目要求 Python 3.14 和锁定依赖。使用 `uv` 管理虚拟环境和依赖。
+
+```bash
+uv sync --frozen --all-extras
+```
+
+检查当前 Python 版本和锁文件状态。
+
+```bash
+python3 --version
+uv lock --check
+```
+
+## 3. 后端测试
+
+运行完整后端测试。
+
+```bash
+uv run --frozen --all-extras pytest -q
+```
+
+测试覆盖账号、项目、发行、对象存储、部署、安装、AWS 账号、公开下载、系统更新和 API 权限。测试使用临时数据库、内存对象存储和模拟的 SSH/AWS 边界，不等同于真实生产验收。
+
+运行单个测试文件或用例时，可以缩小范围。
+
+```bash
+uv run --frozen --all-extras pytest -q tests/test_deployments.py
+uv run --frozen --all-extras pytest -q tests/test_deployment_records.py
+uv run --frozen --all-extras pytest -q tests/test_api.py::ApiTests::test_health
+```
+
+## 4. Django 和仓库检查
+
+轻量 HTTP 适配器与 Django 适配器共用服务边界。提交前运行 Django 检查和迁移检查。
+
+```bash
+uv run --frozen python manage.py check
+uv run --frozen python manage.py makemigrations --check --dry-run
+uv run --frozen python manage.py migrate --plan
+python3 -m compileall -q config fuwu_service release_api manage.py scripts
+python3 scripts/check_release_version.py
+git diff --check
+```
+
+发行领域使用 SQLite repository 的启动时幂等建表逻辑。新增领域表时不自动生成 Django model migration，必须补充 repository 初始化、已有数据回填和回归测试。
+
+## 5. 代理和公开下载契约
+
+运行隔离代理检查。该检查使用临时网络、模拟 API 和临时证书，不连接生产系统。
+
+```bash
+python3 scripts/check_deployment.py
+```
+
+公开发行接口需要分别验证 `GET` 和 `HEAD` 的状态码、响应类型、长度、缓存策略和 `X-Fuwu-SHA256`。生产域名的匿名检查只能证明当前线上入口状态，不能替代本地回归测试。
+
+## 6. 前端测试
+
+前端要求 Node.js 22.18.0 和 pnpm 10.33.0。首次使用或锁文件变化后安装依赖。
+
+```bash
+cd frontend
+pnpm install --frozen-lockfile
+```
+
+运行 Fuwu 管理台业务测试。
+
+```bash
+pnpm test:fuwu
+```
+
+运行 web-antd 类型检查和生产构建。
+
+```bash
+pnpm --filter @vben/web-antd typecheck
+pnpm --filter @vben/web-antd build
+```
+
+单独运行页面或 API 测试时，使用 Vitest 的源码路径。
+
+```bash
+pnpm --filter @vben/web-antd exec vitest run --dom src/views/deployments/index.test.ts
+pnpm --filter @vben/web-antd exec vitest run --dom src/api/deployments.test.ts
+```
+
+## 7. Pull Request 验证
+
+提交 PR 前，至少完成以下检查。
+
+```bash
+uv run --frozen --all-extras pytest -q
+uv run --frozen python manage.py check
+uv run --frozen python manage.py makemigrations --check --dry-run
+uv run --frozen python manage.py migrate --plan
+uv lock --check
+python3 scripts/check_release_version.py
+python3 scripts/check_deployment.py
+cd frontend
+pnpm test:fuwu
+pnpm --filter @vben/web-antd typecheck
+pnpm --filter @vben/web-antd build
+```
+
+PR 必须等待仓库 CI 和 `PR Agent - Review` 完成。只有当前 PR head 的检查结果才有效。旧 PR 或旧提交上的检查不能替代当前 head 的检查。
+
+## 8. 版本发布验证
+
+版本字段必须保持一致。至少核对以下位置。
+
+- `pyproject.toml`
+- `uv.lock`
+- `frontend/apps/web-antd/package.json`
+- `frontend/apps/web-antd/.env.example`
+- `frontend/apps/web-antd/.env.development`
+- `frontend/apps/web-antd/.env.production`
+- `.env.example`
+- `docker-compose.yml`
+- `docs/releases/<version>.md`
+
+版本检查命令如下。
+
+```bash
+python3 scripts/check_release_version.py
+```
+
+Fuwu 使用三段数字版本和 `vX.Y.Z` 标签。标签必须指向已经合入 `origin/main` 的精确提交。推送标签后，CD 会重新运行 CI，生成源码包、在线更新包和 `SHA256SUMS`，再创建 GitHub Release。
+
+发布完成后下载所有正式资产并核对摘要。
+
+```bash
+gh release download vX.Y.Z --repo shiyi-log/fuwu \
+  --pattern 'fuwu-*.tar.gz' \
+  --pattern 'SHA256SUMS' \
+  --dir /tmp/fuwu-release-check
+
+cd /tmp/fuwu-release-check
+shasum -a 256 -c SHA256SUMS
+```
+
+GitHub Release 成功不代表生产服务已经升级。Release、生产部署和生产业务验收必须分别记录。
+
+## 9. 生产升级后的核验
+
+生产升级使用管理台的系统更新流程。提交升级前记录当前版本、目标版本和关键业务基线。提交后使用原 job ID 轮询到 `succeeded` 或 `failed`，不要因请求超时重复创建任务。
+
+升级成功至少核对以下内容。
+
+```bash
+curl -fsS https://fuwu.ylwg.me/healthz
+```
+
+还要确认：
+
+- `healthz` 返回目标版本
+- 服务进程处于 active 状态
+- `current` 链接指向目标版本目录
+- updater 任务为 `succeeded` 且进度为 100
+- 关键登录和项目读取接口正常
+- SQLite 完整性和备份结果正常
+- 目标版本的部署记录表可以读取
+
+健康检查通过只代表服务就绪。它不能单独证明所有业务流程和外部依赖都已验收。
+
+## 10. 失败处理
+
+- 测试失败时保留完整错误输出，先区分代码失败、环境依赖失败和外部服务失败。
+- 发布任务超时先查询原任务、当前版本、`current` 链接和服务日志，再决定是否继续。
+- 生产升级结果不明确时停止后续写操作，不重复提交更新任务。
+- 数据库迁移或对象存储状态不明确时，先保留当前版本和备份，不执行强制覆盖。
+- 生产回退必须使用已验证的旧版本和明确的恢复路径，并重新执行同一套健康和业务核验。
+
+测试输出、日志和文档中不得出现密码、Bearer Token、Cookie、AWS 密钥、SSH 私钥或完整的敏感连接信息。
