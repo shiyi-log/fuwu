@@ -41,7 +41,7 @@ import SystemUpdatePage from './index.vue';
 const update = {
   currentVersion: '0.1.0', latestVersion: '0.1.1', updateAvailable: true,
   tag: 'v0.1.1', publishedAt: '2026-11-23T00:00:00Z',
-  releaseUrl: 'https://github.com/shiyi-log/fuwu/releases/tag/v0.1.1',
+  releaseUrl: 'https://github.com/shiyi-work/fuwu/releases/tag/v0.1.1',
   notes: '<script>alert(1)</script>\n修复更新检查。',
   assets: [{ name: 'fuwu.tar.gz', size: 2048, digest: 'a'.repeat(64) }],
 };
@@ -85,10 +85,10 @@ describe('system update page', () => {
     expect(host.textContent).toContain('未返回有效 GitHub Release 地址');
   });
 
-  it('does not render a release URL for another GitHub repository', async () => {
+  it.each(['attacker', 'shiyi-log'])('does not render a release URL for %s/fuwu', async (owner) => {
     api.getSystemUpdateApi.mockResolvedValue({
       ...update,
-      releaseUrl: 'https://github.com/attacker/fuwu/releases/tag/v0.1.1',
+      releaseUrl: `https://github.com/${owner}/fuwu/releases/tag/v0.1.1`,
     });
     await mount();
     expect(host.querySelector('a')).toBeNull();

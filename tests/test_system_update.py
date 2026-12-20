@@ -96,12 +96,13 @@ class SystemUpdateTests(unittest.TestCase):
         self.assertTrue(result["updateAvailable"])
         self.assertEqual(result["tag"], "v0.1.10")
         self.assertEqual(result["publishedAt"], "2026-11-16T12:34:56Z")
-        self.assertEqual(result["releaseUrl"], "https://github.com/shiyi-log/fuwu/releases/tag/v0.1.10")
+        self.assertEqual(result["releaseUrl"], "https://github.com/shiyi-work/fuwu/releases/tag/v0.1.10")
         self.assertNotIn("evil.example", json.dumps(result))
         self.assertEqual(result["notes"], "Release notes\nsafe")
         self.assertEqual(result["assets"][0]["digest"], "a" * 64)
         self.assertNotIn("browser_download_url", result["assets"][0])
         self.assertIsNone(result["assets"][1]["digest"])
+        self.assertEqual(SYSTEM_UPDATE_LATEST_URL, "https://api.github.com/repos/shiyi-work/fuwu/releases/latest")
         self.assertEqual(opener.requests[0][0].full_url, SYSTEM_UPDATE_LATEST_URL)
         self.assertEqual(opener.requests[0][1], SYSTEM_UPDATE_TIMEOUT)
 
@@ -187,7 +188,7 @@ class SystemUpdateTests(unittest.TestCase):
         commit = {"type": "commit", "sha": "a" * 40}
         inner = {"type": "tag", "sha": "b" * 40}
         outer = {"type": "tag", "sha": "c" * 40}
-        base = "https://api.github.com/repos/shiyi-log/fuwu/git"
+        base = "https://api.github.com/repos/shiyi-work/fuwu/git"
         for target, annotations in (
             (commit, []),
             (inner, [{"sha": inner["sha"], "object": commit}]),
@@ -395,7 +396,10 @@ class UpdateWorkerTests(unittest.TestCase):
         files = {archive.name: body, "SHA256SUMS": sums}
         metadata = {"assets": [{"name": name, "size": len(content)} for name, content in files.items()]}
 
-        def download(_url, destination, *, max_bytes):
+        self.download_urls = []
+
+        def download(url, destination, *, max_bytes):
+            self.download_urls.append(url)
             destination.write_bytes(files[destination.name])
 
         with (
@@ -490,6 +494,10 @@ class UpdateWorkerTests(unittest.TestCase):
 
     def test_matching_commit_switches_current_and_keeps_both_releases(self):
         self.assertEqual(self._run_worker()["status"], "succeeded")
+        self.assertEqual(self.download_urls, [
+            "https://github.com/shiyi-work/fuwu/releases/download/v0.1.4/fuwu-update-0.1.4.tar.gz",
+            "https://github.com/shiyi-work/fuwu/releases/download/v0.1.4/SHA256SUMS",
+        ])
         self.assertEqual(self.current.resolve(strict=True), self.release)
         self.assertTrue(self.old.exists())
         self.assertFalse(self.staging.exists())

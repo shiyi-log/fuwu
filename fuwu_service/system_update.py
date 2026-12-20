@@ -35,10 +35,8 @@ from .validation import validate_version
 from .version import __version__
 
 
-SYSTEM_UPDATE_REPOSITORY = "shiyi-log/fuwu"
-SYSTEM_UPDATE_LATEST_URL = (
-    "https://api.github.com/repos/shiyi-log/fuwu/releases/latest"
-)
+SYSTEM_UPDATE_REPOSITORY = "shiyi-work/fuwu"
+SYSTEM_UPDATE_LATEST_URL = f"https://api.github.com/repos/{SYSTEM_UPDATE_REPOSITORY}/releases/latest"
 SYSTEM_UPDATE_TIMEOUT = 10.0
 SYSTEM_UPDATE_RESPONSE_MAX_BYTES = 1_000_000
 SYSTEM_UPDATE_NOTES_MAX_CHARS = 8_192

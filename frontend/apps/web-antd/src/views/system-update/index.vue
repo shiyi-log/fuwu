@@ -72,7 +72,7 @@ function safeReleaseUrl(value: string | undefined) {
     const url = new URL(value);
     if (url.protocol !== 'https:') return '';
     if (url.hostname !== 'github.com' || url.port || url.username || url.password || url.search || url.hash) return '';
-    if (!/^\/shiyi-log\/fuwu\/releases\/tag\/v[0-9]+\.[0-9]+\.[0-9]+$/.test(url.pathname)) return '';
+    if (!/^\/shiyi-work\/fuwu\/releases\/tag\/v[0-9]+\.[0-9]+\.[0-9]+$/.test(url.pathname)) return '';
     return url.href;
   } catch {
     return '';

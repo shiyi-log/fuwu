@@ -93,7 +93,7 @@ class ManagementApiTests(unittest.TestCase):
             "updateAvailable": True,
             "tag": "v0.1.1",
             "publishedAt": "2026-11-23T00:00:00Z",
-            "releaseUrl": "https://github.com/shiyi-log/fuwu/releases/tag/v0.1.1",
+            "releaseUrl": "https://github.com/shiyi-work/fuwu/releases/tag/v0.1.1",
             "notes": "Bug fixes",
             "assets": [],
         }
