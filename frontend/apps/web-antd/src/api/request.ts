@@ -1,7 +1,7 @@
 /**
  * 该文件可自行根据业务逻辑进行调整
  */
-import type { RequestClientOptions } from '@vben/request';
+import type { RequestClientConfig, RequestClientOptions } from '@vben/request';
 
 import { useAppConfig } from '@vben/hooks';
 import { preferences } from '@vben/preferences';
@@ -21,6 +21,13 @@ import { refreshTokenApi } from './core';
 import { rejectWithSanitizedRequestError } from './request-errors';
 
 const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
+
+// 标记只保存在本次请求配置中，不写入 HTTP 头或查询参数。
+export type FuwuRequestConfig = RequestClientConfig & { loginInitialization?: boolean };
+
+function isLoginRequest(config?: FuwuRequestConfig) {
+  return config?.url === '/auth/login' || config?.loginInitialization === true;
+}
 
 function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   const client = new RequestClient({
@@ -57,7 +64,11 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     fulfilled: async (config) => {
       const accessStore = useAccessStore();
 
-      config.headers.Authorization = formatToken(accessStore.accessToken);
+      if (config.url === '/auth/login') {
+        config.headers.delete('Authorization');
+      } else {
+        config.headers.Authorization = formatToken(accessStore.accessToken);
+      }
       config.headers['Accept-Language'] = preferences.app.locale;
       return config;
     },
@@ -72,16 +83,20 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
     }),
   );
 
-  // token过期的处理
-  client.addResponseInterceptor(
-    authenticateResponseInterceptor({
-      client,
-      doReAuthenticate,
-      doRefreshToken,
-      enableRefreshToken: preferences.app.enableRefreshToken,
-      formatToken,
-    }),
-  );
+  const session = authenticateResponseInterceptor({
+    client,
+    doReAuthenticate,
+    doRefreshToken,
+    enableRefreshToken: preferences.app.enableRefreshToken,
+    formatToken,
+  });
+  client.addResponseInterceptor({
+    rejected(error) {
+      // 登录表单的 401 由表单处理，避免触发会话重置或自动重放登录请求。
+      if (isLoginRequest(error?.config) || !session.rejected) throw error;
+      return session.rejected(error);
+    },
+  });
 
   // 通用的错误处理,如果没有进入上面的错误处理逻辑，就会进入这里
   client.addResponseInterceptor(
@@ -90,14 +105,14 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
       // bounded HTTP status here; response bodies and request config may carry
       // credentials or other user data.
       const status = error?.response?.status;
-      if (status === 401) {
-        // 会话过期由统一认证流程处理。
+      if (status === 401 || isLoginRequest(error?.config)) {
+        // 登录由表单统一提示，其余 401 由会话过期流程处理。
         return;
       }
-      // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       const { method, url = '' } = error?.config ?? {};
       // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
       if (url === '/settings/storage') return;
+      // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
       if (/^\/(?:aws-accounts|installations)(?:\/|$)/.test(url) ||
         url === '/deployments/profiles' || url.startsWith('/deployments/targets/')) return;
       // 发行页在对应项目卡片内展示错误，轮询重试期间也不重复弹窗。

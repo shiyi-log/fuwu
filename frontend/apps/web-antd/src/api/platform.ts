@@ -1,3 +1,5 @@
+import type { FuwuRequestConfig } from '#/api/request';
+
 import { requestClient } from '#/api/request';
 
 export interface ProjectRecord {
@@ -118,8 +120,12 @@ export interface ObjectStorageSettingsPayload {
   sessionToken: string;
 }
 
-export async function listProjectsApi() {
-  const data = await requestClient.get<{ items: ProjectRecord[] }>('/projects', { responseReturn: 'body' });
+export async function listProjectsApi(context?: 'login') {
+  const config: FuwuRequestConfig = {
+    loginInitialization: context === 'login',
+    responseReturn: 'body',
+  };
+  const data = await requestClient.get<{ items: ProjectRecord[] }>('/projects', config);
   return data.items;
 }
 

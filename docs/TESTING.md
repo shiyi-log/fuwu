@@ -115,6 +115,17 @@ pnpm --filter @vben/web-antd exec vitest run --dom src/views/deployments/index.t
 pnpm --filter @vben/web-antd exec vitest run --dom src/api/deployments.test.ts
 ```
 
+### 网页登录验收
+
+本机安装 Google Chrome 和前端依赖后，在仓库根目录构建管理台并运行以下命令。将示例端口替换为分配给本项目且空闲的本地端口。
+
+```bash
+(cd frontend && pnpm --filter @vben/web-antd build)
+uv run --frozen python scripts/check_web_login.py --port 18090
+```
+
+脚本仅监听 `127.0.0.1`，启动真实 Django API 和刚构建的前端。它在临时 SQLite 数据库中创建只读测试账号和两个项目，用全新的浏览器上下文检查登录拦截、错误提示、成功登录、授权项目范围、刷新和退出，再核对服务端会话已注销。测试结束后自动关闭服务并移除临时数据。可追加 `--screenshots <目录>` 保存空表单、项目列表和退出后的页面。无需线上账号。
+
 ## 7. Pull Request 验证
 
 提交 PR 前，至少完成以下检查。

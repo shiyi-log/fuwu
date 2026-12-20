@@ -29,15 +29,17 @@ function setupCommonGuard(router: Router) {
     return true;
   });
 
-  router.afterEach((to) => {
-    // 记录页面是否加载,如果已经加载，后续的页面切换动画等效果不在重复执行
-
-    loadedPaths.add(to.path);
-
-    // 关闭页面加载进度条
+  function finishProgress() {
     if (preferences.transition.progress) {
       stopProgress();
     }
+  }
+
+  // 权限或项目初始化抛错时，Vue Router 不会执行 afterEach。
+  router.onError(finishProgress);
+  router.afterEach((to, _from, failure) => {
+    if (!failure) loadedPaths.add(to.path);
+    finishProgress();
   });
 }
 
@@ -105,6 +107,11 @@ function setupAccessGuard(router: Router) {
     // 当前登录用户拥有的角色标识列表
     const userInfo = userStore.userInfo || (await authStore.fetchUserInfo());
     const userRoles = userInfo.roles ?? [];
+    const permissions: unknown = userInfo.permissions;
+    const accessCodes = Array.isArray(permissions) &&
+      permissions.every((code) => typeof code === 'string')
+      ? permissions
+      : undefined;
 
     // 生成菜单和路由
     const { accessibleMenus, accessibleRoutes } = await generateAccess({
@@ -112,13 +119,15 @@ function setupAccessGuard(router: Router) {
       router,
       // 则会在菜单中显示，但是访问会被重定向到403
       routes: accessRoutes,
-    });
+    }, accessCodes, authStore.loginLoading ? 'login' : undefined);
 
     // 保存菜单信息和路由信息
     accessStore.setAccessMenus(accessibleMenus);
     accessStore.setAccessRoutes(accessibleRoutes);
     accessStore.setIsAccessChecked(true);
+    // 会话过期后恢复原页面，避免首页重定向丢失查询参数和锚点。
     const redirectPath =
+      (accessStore.loginExpired ? sanitizeRedirectPath(to.fullPath) : undefined) ??
       sanitizeRedirectPath(from.query.redirect) ??
       sanitizeRedirectPath(
         to.path === preferences.app.defaultHomePath

@@ -8,8 +8,15 @@ import { useAccessStore, useUserStore } from '@vben/stores';
 import { getAccessCodesApi, listProjectsApi } from '#/api';
 import { accessRoutes } from '#/router/routes';
 
-async function generateAccess(options: GenerateMenuAndRoutesOptions) {
-  const [projects, codes] = await Promise.all([listProjectsApi(), getAccessCodesApi()]);
+async function generateAccess(
+  options: GenerateMenuAndRoutesOptions,
+  accessCodes?: string[],
+  context?: 'login',
+) {
+  const [projects, codes] = await Promise.all([
+    listProjectsApi(context),
+    accessCodes ?? getAccessCodesApi(context),
+  ]);
   useAccessStore().setAccessCodes(codes);
   const projectRoutes: RouteRecordRaw[] = projects.map((project, index) => {
     const path = `/projects/${encodeURIComponent(project.id)}`;
