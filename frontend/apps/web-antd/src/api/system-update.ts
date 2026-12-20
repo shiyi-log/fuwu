@@ -19,6 +19,7 @@ export interface SystemUpdateResponse {
 
 export type SystemUpdateJobStatus =
   | 'queued'
+  | 'running'
   | 'downloading'
   | 'verifying'
   | 'preparing'

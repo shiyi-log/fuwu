@@ -25,7 +25,7 @@ const routes: RouteRecordRaw[] = [
   {
     name: 'SystemUpdate', path: '/system-update',
     component: () => import('#/views/system-update/index.vue'),
-    meta: { title: '系统更新', icon: RotateCw, order: 1005 },
+    meta: { title: '系统更新', icon: RotateCw, order: 1005, keepAlive: false },
   },
   {
     name: 'RuntimeStatus', path: '/runtime-status',

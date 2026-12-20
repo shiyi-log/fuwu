@@ -29,6 +29,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('系统更新查询', () => {
+  it.each(['/system-update', '/system-update/jobs/job-1'])('保留 %s 的 502，交给页面恢复', async (path) => {
+    rejectRequest(502, 'bad_gateway');
+    await expect(requestClient.get(path, { responseReturn: 'body' })).rejects.toMatchObject({ status: 502 });
+    expect(notifyError).not.toHaveBeenCalled();
+    expect(handleSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it('状态查询 401 仍触发会话过期处理', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    rejectRequest(401, 'unauthorized');
+    await expect(requestClient.get('/system-update/jobs/job-1')).rejects.toMatchObject({ status: 401 });
+    expect(handleSessionExpired).toHaveBeenCalledOnce();
+  });
+});
+
 describe('登录请求', () => {
   it.each([undefined, 'invalid'])('错误缺少有效请求配置时仍保留安全的状态码（%s）', async (config) => {
     requestClient.instance.defaults.adapter = async () => {

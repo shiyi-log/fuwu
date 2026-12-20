@@ -2,6 +2,11 @@
 
 更新时间为 2026-12-20（UTC）。
 
+## Fuwu 0.2.6 在线升级准备
+
+- 修复重启期间 502 导致管理台任务查询中断的问题，增加只读查询自动恢复、同一标签页恢复任务和终态清理。升级提交不自动重发。
+- 系统更新和请求层 39 项定向测试通过，覆盖连续 502、断网、超时、权限错误、刷新恢复、跨页面接续提交和单次提交。正式发布、线上升级和新会话登录须按实际证据分别记录。
+
 ## 2026-12-20（UTC）Fuwu 0.2.5 正式发布与管理台在线升级
 
 - [发行 PR #7](https://github.com/shiyi-work/fuwu/pull/7) 合并后，[正式标签 v0.2.5](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.5) 固定提交 `6fc33b0b947776838234b3f2a4b119cc550609bb`。[发行 CI](https://github.com/shiyi-work/fuwu/actions/runs/50694251734) 四项通过，[CD](https://github.com/shiyi-work/fuwu/actions/runs/50694557507) 七项通过，正式版发布于 2026-12-20 23:27:58 UTC。

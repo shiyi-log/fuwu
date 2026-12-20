@@ -110,6 +110,8 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
         return;
       }
       const { method, url = '' } = error?.config ?? {};
+      // 系统更新页自行展示查询状态，重启期间不要每次重试都弹出全局提示。
+      if (method === 'get' && (url === '/system-update' || url.startsWith('/system-update/jobs/'))) return;
       // 对象存储表单就地展示固定提示，避免同一次保存再弹出通用错误。
       if (url === '/settings/storage') return;
       // AWS 与安装页面按当前账号、区域或项目展示错误，避免旧请求干扰新查询。
