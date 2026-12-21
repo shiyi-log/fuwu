@@ -104,17 +104,27 @@ WantedBy=multi-user.target
 
 bootstrap 验收失败时，先停新 systemd 服务，恢复保存的静态目录、Nginx 配置和旧启动方式，再验证原服务与数据；只在确认数据库被变更且需要恢复时，停服后使用一致性快照恢复数据库。旧版源码的人工恢复副本可能没有 `fuwu-update.json`，应按原启动方式恢复，不能视为在线更新器可接受的活动 release，也不能据此宣称完成了在线更新的自动回滚验收。
 
-本地可以在已检出的目标提交上复现包构建和摘要校验（需要 Python 3.14、Node.js 22.18.0、pnpm 10.33.0，并能访问前端依赖镜像）：
+自 0.2.9 起，打包时读取上一正式版更新包，核对 GitHub 资产大小、SHA-256、清单版本、标签提交和主线祖先关系。只合入 `js/`、`jse/` 和 `css/` 中名称带八位内容哈希的脚本和样式。同名文件内容不一致、缺少上版正式包或校验失败均会阻止打包。首页、运行配置及固定名称的资源仅来自新构建。生产切换仍只改变 `current` 链接。
+
+`fuwu-update.json` 的 `frontendAssets` 记录本次前端构建的指纹路径和 SHA-256，不含从上一版复制的文件。仅 0.2.8 可按文件名读取无索引的原始资源。以后只复制上一版索引中的文件，避免多代累积。跨多个版本的旧标签页和回滚后的新版标签页不在保证范围内。
+
+本地复现需要 Python 3.14、Node.js 22.18.0、pnpm 10.33.0、GitHub CLI、上一版正式标签与依赖下载权限。在目标提交的仓库根目录使用空临时目录。
 
 ```bash
+set -e
 SOURCE_SHA="$(git rev-parse HEAD)"
 VERSION="$(uv run --frozen python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-python3 scripts/build_update_bundle.py \
+OLD="$(uv run --frozen python -c 'import sys; from scripts.build_update_bundle import previous_version; print(previous_version(sys.argv[1]))' "$VERSION")"
+PREVIOUS="$(mktemp -d)"
+gh release view "v$OLD" --repo shiyi-work/fuwu --json tagName,isDraft,isPrerelease,assets > "$PREVIOUS/release.json"
+gh release download "v$OLD" --repo shiyi-work/fuwu --pattern "fuwu-update-$OLD.tar.gz" --dir "$PREVIOUS"
+uv run --frozen python scripts/build_update_bundle.py \
   --source-sha "$SOURCE_SHA" \
   --version "$VERSION" \
   --tag "v$VERSION" \
+  --previous-release-dir "$PREVIOUS" \
   --output-dir dist/update
-(cd dist/update && sha256sum --check SHA256SUMS)
+(cd dist/update && shasum -a 256 -c SHA256SUMS)
 ```
 
 服务通过独立 transient worker 下载并校验 GitHub `SHA256SUMS`、更新包摘要及 `fuwu-update.json`，SQLite backup API 先创建一致性备份；依赖安装在新版本目录完成后，worker 原子切换 `current`，通过 `systemctl restart fuwu-server.service` 重启并检查 `/healthz` 中的版本。切换后的重启或健康检查失败会恢复旧 `current` 并再次验证；切换前失败保留旧版本。HTTP 进程不覆盖自身正在运行的源码。数据库结构迁移不由更新器自动猜测或回滚，版本若引入非兼容 schema 变化须另行制定迁移策略。

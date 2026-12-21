@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a complete, reproducible Fuwu update bundle from one Git commit."""
+"""使用精确提交和上一正式版的指纹资源构建 Fuwu 在线更新包。"""
 
 from __future__ import annotations
 
@@ -26,6 +26,90 @@ SOURCE_FILES = (".python-version", "manage.py", "pyproject.toml", "uv.lock",
                 "scripts/fuwu-deploy", "scripts/examples/deploy-release-file")
 SOURCE_DIRS = ("config", "fuwu_service", "release_api")
 FRONTEND_DIST = "frontend/apps/web-antd/dist"
+
+
+# Vite 输出的指纹文件可以跨版本并存。入口 HTML、固定名称配置和源码映射只取本次构建。
+ASSET_RE = re.compile(r"(?:(?:js|jse)/[\w.-]+-[\w-]{8}\.js|css/[\w.-]+-[\w-]{8}\.css)", re.ASCII)
+MAX_ASSET_BYTES = 64 * 1024 * 1024
+MAX_BUNDLE_BYTES = 1 << 30
+
+
+def previous_version(version: str) -> str:
+    if not VERSION_RE.fullmatch(version) or version == "0.0.0":
+        raise ValueError("invalid release version")
+    return ".".join(f"{int(version.replace('.', '')) - 1:03d}")
+
+
+def include_previous_assets(dist: Path, previous: Path, version: str, revision: str) -> dict[str, str]:
+    """校验上一正式包并复用它自身构建的资源，返回本代清单供下一次升级使用。"""
+    old = previous_version(version)
+    archive_name = f"fuwu-update-{old}.tar.gz"
+    release = json.loads((previous / "release.json").read_text(encoding="utf-8"))
+    if (release.get("tagName") != f"v{old}" or release.get("isDraft") is not False
+            or release.get("isPrerelease") is not False or not SHA_RE.fullmatch(revision)):
+        raise ValueError("expected the previous stable release")
+    assets = [item for item in release["assets"] if item.get("name") == archive_name]
+    path = previous / archive_name
+    if len(assets) != 1 or not 0 < path.stat().st_size == assets[0]["size"] <= MAX_BUNDLE_BYTES:
+        raise ValueError("previous update bundle size does not match the release")
+    with path.open("rb") as stream:
+        if assets[0]["digest"] != "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest():
+            raise ValueError("previous update bundle does not match the release")
+
+    native = {}
+    native_bytes = 0
+    for entry in dist.rglob("*"):
+        if entry.is_symlink():
+            raise ValueError("frontend assets cannot contain symlinks")
+        key = entry.relative_to(dist).as_posix()
+        if entry.is_file() and ASSET_RE.fullmatch(key):
+            native_bytes += entry.stat().st_size
+            if native_bytes > MAX_ASSET_BYTES:
+                raise ValueError("current frontend exceeds asset budget")
+            native[key] = hashlib.sha256(entry.read_bytes()).hexdigest()
+    if not native:
+        raise ValueError("current frontend asset list is empty")
+
+    with tarfile.open(path, "r:gz") as archive:
+        manifest = archive.getmember("fuwu-update.json")
+        if not manifest.isfile() or not 0 < manifest.size <= 1024 * 1024:
+            raise ValueError("invalid previous update manifest")
+        meta = json.load(archive.extractfile(manifest))
+        if (meta.get("formatVersion") != 1 or meta.get("project") != "fuwu"
+                or meta.get("version") != old or meta.get("tag") != f"v{old}"
+                or meta.get("revision") != revision):
+            raise ValueError("previous update manifest does not match the tag")
+        # 0.2.8 尚未携带兼容资源。后续只读取索引内的本代文件，避免将更早的版本继续带入。
+        members = {}
+        for item in archive:
+            if not item.name.startswith(FRONTEND_DIST + "/"):
+                continue
+            key = item.name.removeprefix(FRONTEND_DIST + "/")
+            if not ASSET_RE.fullmatch(key):
+                continue
+            if not item.isfile() or key in members or item.size <= 0:
+                raise ValueError("invalid previous frontend asset")
+            members[key] = item
+        index = dict.fromkeys(members) if old == "0.2.8" else meta.get("frontendAssets")
+        if not isinstance(index, dict) or not index or not index.keys() <= members.keys():
+            raise ValueError("invalid previous frontend asset index")
+        # 单代限额只约束本次会读取的文件，已淘汰的一代不参与累加。
+        if sum(members[key].size for key in index) > MAX_ASSET_BYTES:
+            raise ValueError("previous frontend exceeds asset budget")
+        for key, expected in index.items():
+            data = archive.extractfile(members[key]).read()
+            actual = hashlib.sha256(data).hexdigest()
+            if old != "0.2.8" and expected != actual:
+                raise ValueError(f"previous frontend asset digest mismatch: {key}")
+            if key in native:
+                if native[key] != actual:
+                    raise ValueError(f"frontend asset name collision: {key}")
+                continue
+            target = dist / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(data)
+    return native
 
 
 def run(
@@ -175,6 +259,12 @@ def build(args: argparse.Namespace) -> Path:
         for relative in SOURCE_DIRS:
             shutil.copytree(checkout / relative, bundle_root / relative, symlinks=True)
         shutil.copytree(built_dist, bundle_root / FRONTEND_DIST, symlinks=True)
+        old_tag = "v" + previous_version(version)
+        previous_sha = git_text("rev-parse", "--verify", f"refs/tags/{old_tag}^{{commit}}")
+        run(["git", "merge-base", "--is-ancestor", previous_sha, source_sha], cwd=ROOT)
+        expected_metadata["frontendAssets"] = include_previous_assets(
+            bundle_root / FRONTEND_DIST, args.previous_release_dir, version, previous_sha,
+        )
         (bundle_root / "fuwu-update.json").write_text(
             json.dumps(expected_metadata, sort_keys=True, separators=(",", ":")) + "\n",
             encoding="utf-8",
@@ -206,6 +296,8 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Reuse a frontend dist directory built for the exact source commit",
     )
+    parser.add_argument("--previous-release-dir", type=Path, required=True,
+                        help="Directory containing release.json and the previous official update archive")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     return parser.parse_args()
 

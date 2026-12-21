@@ -132,6 +132,18 @@ jobs:
           git archive --format=tar.gz --output="dist/fuwu-${SOURCE_SHA}.tar.gz" "$SOURCE_SHA"
           (cd dist && sha256sum "fuwu-${SOURCE_SHA}.tar.gz" > SHA256SUMS)
 
+      - name: 获取上一正式版的更新包及资产摘要
+        if: needs.resolve.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          old=$(python3 -c 'from scripts.build_update_bundle import previous_version; import os; print(previous_version(os.environ["VERSION"]))')
+          mkdir previous-release
+          gh release view "v$old" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > previous-release/release.json
+          gh release download "v$old" --repo "$GITHUB_REPOSITORY" --pattern "fuwu-update-$old.tar.gz" --dir previous-release
+
       - name: Build update bundle from the CI frontend build
         if: needs.resolve.outputs.release_tag != ''
         env:
@@ -145,6 +157,7 @@ jobs:
             --source-sha "$SOURCE_SHA" \
             --version "$VERSION" \
             --tag "$RELEASE_TAG" \
+            --previous-release-dir previous-release \
             --frontend-dist "$GITHUB_WORKSPACE/frontend/apps/web-antd/dist" \
             --output-dir "$update_dir"
           cp "$update_dir/fuwu-update-${VERSION}.tar.gz" dist/
