@@ -9,13 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
-os.environ.setdefault("FUWU_AUTH_TOKENS", json.dumps({"reader": ["release.storage.read"], "admin": ["release.storage.read", "release.storage.publish", "release.storage.rollback", "superadmin"]}))
+os.environ.setdefault("FUWU_AUTH_TOKENS", json.dumps({"reader": ["release.storage.read"], "admin": ["release.storage.read", "release.storage.publish", "release.storage.rollback", "projects.manage", "superadmin"]}))
 
 import django
 
 django.setup()
 
-from django.test import Client  # noqa: E402
+from django.test import Client, override_settings  # noqa: E402
 
 from release_api import views  # noqa: E402
 
@@ -138,6 +138,26 @@ class DjangoApiTests(unittest.TestCase):
                 f"/api/release-storage/sync-jobs/{'a' * 32}?project=sample-app",
                 HTTP_AUTHORIZATION="Bearer reader",
             ).status_code, 403)
+
+    def test_repository_migration_route_requires_secure_superadmin_and_updates_project(self) -> None:
+        service = views.get_service()
+        service.create_project(
+            {"id": "heyue", "name": "Heyue", "repository": "shiyi-log/heyue"},
+            actor="test-admin",
+            request_id="create-heyue",
+        )
+        body = json.dumps({"from_repository": "shiyi-log/heyue", "to_repository": "shiyi-work/heyue"})
+        with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
+            response = self.client.post(
+                "/api/projects/heyue/repository-migration",
+                data=body,
+                content_type="application/json",
+                HTTP_AUTHORIZATION="Bearer admin",
+                HTTP_X_FORWARDED_PROTO="https",
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["repository"], "shiyi-work/heyue")
+        self.assertEqual(service.repository.list_audit("heyue")[0]["event_type"], "project_repository_migrated")
 
 
 if __name__ == "__main__":

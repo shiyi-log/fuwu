@@ -17,6 +17,7 @@ urlpatterns = [
     path("api/roles", views.api_view),
     path("api/projects", views.api_view),
     path("api/projects/<str:project_id>", views.api_view),
+    path("api/projects/<str:project_id>/repository-migration", views.api_view),
     path("api/releases", views.api_view),
     path("api/deployment-records", views.api_view),
     re_path(r"^api/aws-accounts(?:/[0-9a-f]{32}(?:/verify|/instances)?)?$", views.api_view),

@@ -243,6 +243,38 @@ class SQLiteRepository:
         self._commit()
         return self.get_project(project_id)
 
+    def migrate_project_repository(self, project_id: str, from_repository: str, to_repository: str) -> dict[str, Any]:
+        """Change a project source only when its release history is empty.
+
+        Repository identity is immutable during ordinary project edits. This
+        explicit migration path protects published objects and prevents two
+        project rows from silently sharing a source repository.
+        """
+        project_id = project_value(validate_project_id, project_id)
+        from_repository = project_value(normalize_repository, from_repository)
+        to_repository = project_value(normalize_repository, to_repository)
+        project = self.get_project(project_id)
+        if project is None:
+            raise ReleaseError("project_not_found", "project was not found", 404)
+        current_repository = project_value(normalize_repository, project["repository"])
+        if current_repository != from_repository:
+            raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
+        if self.conn.execute("SELECT 1 FROM releases WHERE project_id=? LIMIT 1", (project_id,)).fetchone():
+            raise ReleaseError("project_repository_migration_conflict", "published releases prevent repository migration", 409)
+        if self.conn.execute("SELECT 1 FROM latest WHERE project_id=? LIMIT 1", (project_id,)).fetchone():
+            raise ReleaseError("project_repository_migration_conflict", "channel pointers prevent repository migration", 409)
+        if current_repository == to_repository:
+            return project
+        duplicate = self.conn.execute(
+            "SELECT id FROM projects WHERE lower(repository)=? AND id<>? LIMIT 1",
+            (to_repository, project_id),
+        ).fetchone()
+        if duplicate:
+            raise ReleaseError("project_repository_conflict", "repository is already registered to another project", 409)
+        self.conn.execute("UPDATE projects SET repository=? WHERE id=?", (to_repository, project_id))
+        self._commit()
+        return self.get_project(project_id)
+
     def list_projects(self, project_ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
         if project_ids is None:
             rows = self.conn.execute("SELECT * FROM projects ORDER BY id")

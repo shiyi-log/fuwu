@@ -27,7 +27,7 @@ from typing import Any, Mapping, Protocol
 
 from .errors import ReleaseError
 UTC = dt.timezone.utc
-DEFAULT_REQUIRED_REPOSITORY = "shiyi-log/heyue"
+DEFAULT_REQUIRED_REPOSITORY = "shiyi-work/heyue"
 _TOKEN_MAX_LENGTH = 512
 _GITHUB_README_RESPONSE_MAX_BYTES = 2_000_000
 _GITHUB_README_MAX_BYTES = 512_000

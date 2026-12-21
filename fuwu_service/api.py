@@ -55,7 +55,9 @@ def requires_generated_request_id(path: str) -> bool:
     cannot echo attacker-controlled values in the response.
     """
 
-    return path.startswith(("/api/deployments/", "/api/aws-accounts/", "/api/installations/")) or path in {
+    return path.startswith(("/api/deployments/", "/api/aws-accounts/", "/api/installations/")) or (
+        path.startswith("/api/projects/") and path.endswith("/repository-migration")
+    ) or path in {
         "/api/aws-accounts",
         "/api/auth/password-reset/code",
         "/api/auth/password-reset",
@@ -220,6 +222,27 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code = 200
             else:
                 code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
+        elif match := re.fullmatch(r"/api/projects/([a-z0-9][a-z0-9._-]*)/repository-migration", path):
+            category, action, route = "project", "repository_migration", "/api/projects/{id}/repository-migration"
+            project_id = _allowed_project(rbac, authorization, match[1])
+            if method != "POST":
+                code, response = 405, {"code": "method_not_allowed", "message": "method is not allowed"}
+            else:
+                rbac.require(authorization, "projects.manage")
+                _, permissions = rbac.authenticate(authorization)
+                if "superadmin" not in permissions:
+                    raise ReleaseError("forbidden", "permission denied", 403)
+                if not request_secure:
+                    raise ReleaseError("secure_transport_required", "secure connection is required", 400)
+                if set(body) != {"from_repository", "to_repository"}:
+                    raise ReleaseError("invalid_project_repository_migration", "repository migration request is invalid", 422)
+                code, response = service.migrate_project_repository(
+                    project_id,
+                    body["from_repository"],
+                    body["to_repository"],
+                    actor=actor,
+                    request_id=request_id,
+                )
         elif match := re.fullmatch(r"/api/projects/([a-z0-9][a-z0-9._-]*)", path):
             category, action, route = "project", "project", "/api/projects/{id}"
             project_id = _allowed_project(rbac, authorization, match[1])
