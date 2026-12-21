@@ -2,6 +2,11 @@
 
 更新时间为 2026-12-21（UTC）。
 
+## 2026-12-21（UTC）Fuwu 0.2.7 连续在线升级候选
+
+- 同步产品版本、依赖锁文件、镜像默认标签与管理台版本，沿用 0.2.6 的前后端逻辑。无数据库迁移或 API 变更。
+- [验收步骤](docs/TESTING.md#9-生产升级后的核验)要求使用生产站点直接提供的 0.2.6 页面跟踪同一任务。发布、升级、重启期间的真实响应和升级后全新会话登录结果待核实。
+
 ## 2026-12-21（UTC）Fuwu 0.2.6 在线升级与自动恢复验收
 
 - [发行 PR #9](https://github.com/shiyi-work/fuwu/pull/9) 合并至 `cc78ecc0ad2c56ded96d91df34d4efb242f4e421`。[发行 CI](https://github.com/shiyi-work/fuwu/actions/runs/50697432063) 四项通过，[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/50697725200) 七项通过。[v0.2.6](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.6) 于 2026-12-20 23:59:52 UTC 发布，生产升级在次日完成。
