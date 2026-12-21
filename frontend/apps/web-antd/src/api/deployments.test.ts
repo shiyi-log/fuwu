@@ -5,6 +5,7 @@ import {
   getDeploymentRecordsApi,
   getDeploymentTargetsApi,
   getDeploymentsApi,
+  registerManualDeploymentApi,
   removeDeploymentTargetApi,
   type DeploymentJob,
 } from './deployments';
@@ -121,4 +122,20 @@ describe('服务器部署接口', () => {
     client.post.mockResolvedValue({ job: { ...job, ...overrides } });
     await expect(createDeploymentApi(payload)).rejects.toThrow(/^deployment_job_invalid$/);
   });
+});
+
+it('手工补登记允许未知制品，拒绝将自动任务当成登记回执', async () => {
+  const record = {
+    ...job, source: 'manual', jobId: 'manual-' + 'f'.repeat(32), targetId: '', artifact: '', sha256: '',
+    deploymentDate: '2026-01-01', deployedAt: '2026-01-01T00:00:00Z', progress: 100, status: 'succeeded', size: null,
+  };
+  const body = { project: job.project, targetName: job.targetName, version: job.version, channel: 'stable' as const,
+    requestId: 'e'.repeat(32), deployedAt: '2026-01-01T00:00:00.000Z' };
+  client.post.mockResolvedValueOnce({ record });
+  await expect(registerManualDeploymentApi(body)).resolves.toEqual(record);
+  expect(client.post).toHaveBeenLastCalledWith('/deployment-records', expect.objectContaining(body), { responseReturn: 'body' });
+  client.get.mockResolvedValueOnce({ items: [record] });
+  await expect(getDeploymentRecordsApi({ channel: 'stable', includeManual: true })).resolves.toEqual([record]);
+  client.post.mockResolvedValueOnce({ record: { ...record, source: 'automatic' } });
+  await expect(registerManualDeploymentApi(body)).rejects.toThrow('manual_deployment_unconfirmed');
 });

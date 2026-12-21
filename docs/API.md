@@ -6,7 +6,7 @@
 
 - 除健康检查、登录和邮件验证码找回密码接口外，管理接口需要 `Authorization: Bearer <会话>`。
 - JSON 请求体必须为对象，最大 65,536 字节。响应设置 `Cache-Control: no-store`。
-- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`，未提供时由服务生成。AWS 账号、Lightsail、服务器部署、对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口均由服务生成日志请求 ID。创建服务器和提交部署时，请求体中的 `requestId` 单独用于防止重复执行。
+- `requestId` 依次取 `Idempotency-Key`、`X-Request-ID`、请求体 `requestId`，未提供时由服务生成。AWS 账号、Lightsail、服务器部署、对象存储设置、GitHub 授权及检查、远端 staging、自动同步接口均由服务生成日志请求 ID。创建服务器、提交部署和补登记外部部署时，请求体中的 `requestId` 单独用于防止重复执行。
 - request ID 长度为 1 至 128 个 ASCII 字母、数字、点、下划线或连字符，且首字符为字母或数字；不符合格式时服务会生成新值。
 - 集合接口一般返回 `{"items":[...]}`。登录接口返回 `{"code":0,"data":...}`；其他成功接口返回 JSON 对象。
 - 错误响应使用固定错误码和消息，不回显密码、令牌、存储密钥、未知字段值或本机路径。
@@ -24,7 +24,7 @@
 | `release.storage.read` | 查询发行、存储状态和发行审计 |
 | `release.storage.publish` | 发布受保护的 staging/job 作业 |
 | `aws.accounts.manage` | AWS 全局账号管理、身份验证及按区域查看 Lightsail 实例。与发行读取和服务器部署权限组合可创建计费实例、导入和移除部署目标 |
-| `release.storage.deploy` | 手动部署及查询部署目标和任务，需同时拥有 `release.storage.read` |
+| `release.storage.deploy` | 手动部署、补登记及查询部署记录与目标，需同时拥有 `release.storage.read` |
 | `release.storage.rollback` | 回滚渠道指针；同时要求超级管理员和二次确认 |
 | `projects.manage` | 登记和更新项目元数据 |
 | `users.manage` | 管理账号和密码 |
@@ -75,7 +75,8 @@
 | `POST` | `/api/deployments` | 发行读取、服务器部署、项目范围及安全连接 | 202 |
 | `GET` | `/api/deployments?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
 | `GET` | `/api/deployments/{jobId}?project={id}` | 发行读取、服务器部署和项目范围 | 200 |
-| `GET` | `/api/deployment-records?project={id}&channel=beta&dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD` | 发行读取、服务器部署和项目范围；默认查询 beta 部署记录 | 200 |
+| `POST` | `/api/deployment-records` | 安全连接、发行读取、服务器部署及项目范围 | 201 仅登记已完成的外部部署 |
+| `GET` | `/api/deployment-records?project={id}&channel=beta&includeManual=true&dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD` | 发行读取、服务器部署和项目范围；默认查询 beta 部署记录 | 200 |
 | `GET`、`HEAD` | `/api/downloads/{project}/{channel}/latest.json` | 公开；仅已发布 stable 指针 | 200；未发布或校验失败为 404/502 |
 | `GET`、`HEAD` | `/api/downloads/{project}/versions.json` | 公开；按版本号排序的 stable 发行列表 | 200 |
 | `GET`、`HEAD` | `/api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 200；对象不存在为 404 |
@@ -148,9 +149,73 @@ GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/git
 
 `GET /api/deployment-records` 返回项目部署表。接口默认使用 `channel=beta`，支持 `project`、`channel`、`dateFrom`、`dateTo` 和 `status` 查询参数。日期按服务端 `now_iso()` 的 UTC 日期解释，格式为 `YYYY-MM-DD`。接口要求同时拥有 `release.storage.read` 和 `release.storage.deploy`，未指定项目时只返回当前账号项目范围内的记录。
 
-每条记录对应一个部署任务，使用 `jobId` 幂等更新，包含 `deploymentDate`、`project`、`channel`、`version`、`artifact`、`targetId`、`targetName`、`status`、`progress`、`message`、`errorCode`、`sha256`、`size`、`actor`、`createdAt` 和 `updatedAt`。记录会在任务排队、运行和终态更新时同步保存，服务器名称和目标 ID 使用提交时的快照，不保存主机地址、SSH 用户、私钥或其他连接凭据。
+默认只返回自动部署任务，按 `jobId` 幂等更新。增加 `includeManual=true` 后返回自动部署和手工登记的合并结果，按实际部署时间倒序排列。取值只能是 `true` 或 `false`。合并结果附带 `source`（`automatic` 或 `manual`）和 `deployedAt`。旧客户端不传该参数时仍只看到自动部署。自动记录的时间取任务最近更新时间。表中包含 `deploymentDate`、`project`、`channel`、`version`、`artifact`、`targetId`、`targetName`、`status`、`progress`、`message`、`errorCode`、`sha256`、`size`、`actor`、`createdAt` 和 `updatedAt`。
 
-项目部署页的“每日测试版部署”表默认只展示 `status=succeeded` 的 beta 记录，并按部署日期、更新时间倒序排列。失败或进行中的记录可通过 API 传入对应的 `status` 查询。查询不触发部署，也不改变目标服务器状态。
+### 手工补登记
+
+`POST /api/deployment-records` 仅登记操作人确认已完成的外部部署。必须通过安全连接，同时具备 `release.storage.read`、`release.storage.deploy` 和相应项目权限。必填字段为 `project`、`channel`、`version`、`targetName`、`deployedAt`、`requestId`。以下示例同时提供可选的制品文件名。
+
+```json
+{
+  "project": "demo",
+  "channel": "stable",
+  "version": "1.12.3",
+  "targetName": "Singapore-01",
+  "deployedAt": "2026-01-02T00:15:00+08:00",
+  "artifact": "demo.tar.gz",
+  "requestId": "0123456789abcdef0123456789abcdef"
+}
+```
+
+- `project` 为已启用的注册项目，`channel` 为 `stable` 或 `beta`，版本为三段数字。允许登记没有在 Fuwu 发行的版本。`targetName` 只填服务器名、域名或 IP，长度不超过 128 个字符。不要提交密码、密钥、SSH 命令或含凭据的地址。
+- `deployedAt` 为带时区且不晚于当前时间的 ISO 8601 时间，保存为 UTC 秒。操作人和创建时间由服务端生成。`artifact` 为可选文件名，`sha256` 为可选的 64 位十六进制摘要。省略时返回空字符串。未知制品大小返回 `null`。
+- 成功返回 HTTP 201 和 `{"record": ...}`。手工记录的 `source=manual`，`jobId` 以 `manual-` 开头，仅作记录编号，`targetId` 为空。`status=succeeded` 和 `progress=100` 表示人工申报完成，不表示服务器回执或制品核验。不会创建部署、安装、发行或 SSH 任务。
+- `requestId` 为 32 位小写十六进制。同一操作人和内容重试返回原记录。相同编号请求内容冲突返回 409 `idempotency_conflict`。相同项目、渠道、版本、服务器和实际部署秒重复登记返回 409 `deployment_record_exists`。非安全连接返回 400，无权访问返回 401/403，停用或不存在的项目返回 404，非法字段、日期、版本或摘要返回 422。
+- 实现见 `fuwu_service/api.py`、`fuwu_service/deployments.py` 和 `fuwu_service/repository.py`。管理台“服务器部署 → 项目部署登记”默认查询测试版，可切换至正式版。日期筛选按 UTC 解释，表单输入和实际部署时间列使用浏览器本地时区。
+
+#### 提交与回查示例
+
+在已配置会话环境变量 `FUWU_ACCESS_TOKEN` 的终端中运行。下例会写入一条记录，请先将项目、版本、目标和时间改为真实值。每次新登记生成一次请求编号，遇到超时只重试原请求并复用该编号。通过独立的标准输入传递请求头，避免把令牌拼入命令行参数。
+
+```bash
+BASE_URL=https://fuwu.ylwg.me
+REQUEST_ID=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+BODY=$(printf '{"project":"demo","channel":"stable","version":"1.12.3","targetName":"Singapore-01","deployedAt":"2026-01-02T00:15:00+08:00","artifact":"demo.tar.gz","requestId":"%s"}' "$REQUEST_ID")
+printf 'Authorization: Bearer %s\n' "${FUWU_ACCESS_TOKEN:?}" | curl --silent --show-error --fail-with-body --header @- --header 'Content-Type: application/json' --data "$BODY" "$BASE_URL/api/deployment-records"
+printf 'Authorization: Bearer %s\n' "${FUWU_ACCESS_TOKEN:?}" | curl --silent --show-error --fail-with-body --header @- "$BASE_URL/api/deployment-records?project=demo&channel=stable&includeManual=true&dateFrom=2026-01-01&dateTo=2026-01-01"
+```
+
+写入成功的响应示例中，实际部署时间折算到 UTC 后为前一天，登记时间由服务端独立记录。回查接口返回 `{"items": [...]}`，其中 `source=manual` 的记录为人工申报。
+
+```json
+{
+  "record": {
+    "jobId": "manual-0123456789abcdef0123456789abcdef",
+    "source": "manual",
+    "project": "demo",
+    "channel": "stable",
+    "version": "1.12.3",
+    "targetName": "Singapore-01",
+    "targetId": "",
+    "deployedAt": "2026-01-01T16:15:00Z",
+    "deploymentDate": "2026-01-01",
+    "artifact": "demo.tar.gz",
+    "sha256": "",
+    "size": null,
+    "actor": "user:example",
+    "createdAt": "2026-01-03T09:30:00Z",
+    "updatedAt": "2026-01-03T09:30:00Z",
+    "status": "succeeded",
+    "progress": 100,
+    "message": "手工补登记，未经自动部署核验",
+    "errorCode": null
+  }
+}
+```
+
+### 旧标签页指纹资源
+
+托管轻量服务的 `GET/HEAD /js/<名称>-<指纹>.js`、`/jse/…`、`/css/<名称>-<指纹>.css` 供静态目录未命中时使用。仅返回可验证的已安装旧版公开脚本与样式，无需登录。完整性检查通过时返回 200、对应媒体类型、`Cache-Control: no-store` 和 `X-Fuwu-Asset: historical`。缺失或无效返回 404。没有写操作或幂等键。见 `fuwu_service/historical_assets.py` 与 `fuwu_service/server.py`。
 
 `GET /api/release-storage/status` 支持 `project` 和 `channel` 查询参数，返回 provider、前缀、项目和发行计数、对象存储连通性以及最近 validation、publish、rollback 任务摘要。任务进度代表处理阶段，不代表按上传字节计算的实时百分比。
 

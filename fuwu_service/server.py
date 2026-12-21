@@ -25,6 +25,7 @@ from .bootstrap import (
     heyue_python_bootstrap_sha256,
 )
 from .errors import ReleaseError
+from .historical_assets import read_historical_asset
 from .object_store import MemoryObjectStore, S3ObjectStore
 from .rbac import RBAC
 from .release_polling import run_release_polling
@@ -224,6 +225,22 @@ class ApiHandler(BaseHTTPRequestHandler):
             in {"1", "true", "yes", "on"},
         )
 
+    def _historical_asset(self, path: str) -> None:
+        data = read_historical_asset(path)
+        if data is None:
+            self._send(404, {"code": "not_found", "message": "asset not found"})
+            return
+        self.send_response(200)
+        media_type = "text/css" if path.endswith(".css") else "application/javascript"
+        self.send_header("Content-Type", media_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Fuwu-Asset", "historical")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def _request_is_https(self) -> bool:
         return is_encrypted_transport(
             self.headers,
@@ -237,6 +254,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         request_id = request_identifier(header_request_id)
         try:
             parsed = urlsplit(self.path)
+            if self.command in {"GET", "HEAD"} and parsed.path.startswith(("/js/", "/jse/", "/css/")):
+                self._historical_asset(parsed.path)
+                return
             if parsed.path.startswith(("/api/downloads/", "/releases/")) and self.command not in {"GET", "HEAD"}:
                 payload = json.dumps({"code": "method_not_allowed", "message": "method not allowed"}).encode()
                 self.send_response(405)

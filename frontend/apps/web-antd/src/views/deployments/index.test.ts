@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   getDeploymentTargetsApi: vi.fn(),
   getDeploymentsApi: vi.fn(),
   getDeploymentRecordsApi: vi.fn(),
+  registerManualDeploymentApi: vi.fn(),
   createDeploymentApi: vi.fn(),
   removeDeploymentTargetApi: vi.fn(),
   listProjectsApi: vi.fn(),
@@ -175,6 +176,68 @@ afterEach(() => {
 });
 
 describe('服务器部署', () => {
+  it('登记另一台服务器成功后仍保留超时请求的重试编号', async () => {
+    await mount();
+    const attempt = async (server: string) => {
+      button('手工补登记').click();
+      await flush();
+      for (const [label, value] of [['已部署版本', '1.2.3'], ['补登记服务器', server], ['实际部署时间', '2025-10-10T09:00']] as const) {
+        const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
+      await flush();
+      button('保存登记').click();
+      await flush();
+    };
+    api.registerManualDeploymentApi.mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue({ project: 'demo', channel: 'beta', version: '1.2.3' });
+    await attempt('server-a');
+    button('取消').click();
+    await flush();
+    await attempt('server-b');
+    await attempt('server-a');
+    const ids = api.registerManualDeploymentApi.mock.calls.map(([body]) => body.requestId);
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).not.toEqual(ids[1]);
+    expect(ids[0]).toEqual(ids[2]);
+  });
+
+  it('补登记外部版本，重试复用请求编号，成功后只读取登记列表', async () => {
+    await mount();
+    button('手工补登记').click();
+    await flush();
+    expect(button('保存登记').disabled).toBe(true);
+    await choose('补登记项目', 'other');
+    await choose('补登记渠道', 'stable');
+    for (const [label, value] of [['已部署版本', '2.10.3'], ['补登记服务器', 'sg-01'], ['实际部署时间', '2025-11-23T09:05']] as const) {
+      const input = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }
+    await flush();
+    api.registerManualDeploymentApi.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({
+      project: 'other', channel: 'stable', version: '2.10.3',
+    });
+    button('保存登记').click();
+    await flush();
+    expect(host.textContent).toContain('未确认保存结果');
+    button('保存登记').click();
+    await flush();
+    expect(api.registerManualDeploymentApi).toHaveBeenCalledTimes(2);
+    expect(api.registerManualDeploymentApi.mock.calls[0]).toEqual(api.registerManualDeploymentApi.mock.calls[1]);
+    expect(api.registerManualDeploymentApi).toHaveBeenLastCalledWith(expect.objectContaining({
+      project: 'other', channel: 'stable', targetName: 'sg-01', version: '2.10.3',
+      requestId: expect.stringMatching(/^[a-f0-9]{32}$/), deployedAt: new Date('2025-11-23T09:05').toISOString(),
+    }));
+    expect(api.getDeploymentRecordsApi).toHaveBeenLastCalledWith(expect.objectContaining({
+      project: 'other', channel: 'stable', includeManual: true,
+    }));
+    expect(host.textContent).toContain('未触发部署任务');
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+    expect(api.createInstallationApi).not.toHaveBeenCalled();
+  });
+
   it('仅持有 AWS 管理权限时提供账号入口，跳转不会提交部署', async () => {
     await mount();
     expect(host.textContent).not.toContain('从 Lightsail 导入目标');

@@ -31,11 +31,26 @@ export interface DeploymentJob extends Omit<DeploymentRequest, 'requestId'> {
   actor: string;
 }
 
-export interface DeploymentRecord extends Omit<DeploymentJob, 'requestId'> {
+export interface DeploymentRecord extends Omit<DeploymentJob, 'size'> {
   deploymentDate: string;
+  deployedAt?: string;
+  source?: 'automatic' | 'manual';
+  size: null | number;
+}
+
+export interface ManualDeploymentRequest {
+  project: string;
+  channel: 'stable' | 'beta';
+  version: string;
+  deployedAt: string;
+  targetName: string;
+  artifact?: string;
+  sha256?: string;
+  requestId: string;
 }
 
 export interface DeploymentRecordQuery {
+  includeManual?: boolean;
   project?: string;
   channel?: 'beta' | 'stable';
   dateFrom?: string;
@@ -61,7 +76,11 @@ function validRecord(record: DeploymentRecord, channel: string) {
     /^\d{4}-\d{2}-\d{2}$/.test(record.deploymentDate) &&
     ['queued', 'running', 'succeeded', 'failed'].includes(record.status) &&
     Number.isFinite(record.progress) && record.progress >= 0 && record.progress <= 100 &&
-    !!record.targetId && !!record.targetName && !!record.version && !!record.artifact
+    !!record.targetName && !!record.version &&
+    (record.source === 'manual'
+      ? /^manual-[a-f0-9]{32}$/.test(record.jobId) && record.status === 'succeeded' &&
+        !!record.deployedAt && typeof record.artifact === 'string' && typeof record.sha256 === 'string'
+      : !!record.targetId && !!record.artifact)
   );
 }
 
@@ -111,6 +130,23 @@ export async function getDeploymentRecordsApi(
     throw new Error('deployment_records_invalid');
   }
   return data.items;
+}
+
+export async function registerManualDeploymentApi(payload: ManualDeploymentRequest) {
+  const { project, channel, version, targetName, deployedAt, artifact, sha256, requestId } = payload;
+  const data = await requestClient.post<{ record: DeploymentRecord }>(
+    '/deployment-records',
+    { project, channel, version, targetName, deployedAt, artifact, sha256, requestId },
+    { responseReturn: 'body' },
+  );
+  const record = data?.record;
+  if (!record || record.source !== 'manual' || !validRecord(record, channel) ||
+    record.project !== project || record.version !== version || record.targetName !== targetName ||
+    !record.deployedAt || Date.parse(record.deployedAt) !== Math.floor(Date.parse(deployedAt) / 1000) * 1000 ||
+    record.artifact !== (artifact || '') || record.sha256 !== (sha256 || '').toLowerCase()) {
+    throw new Error('manual_deployment_unconfirmed');
+  }
+  return record;
 }
 
 export async function createDeploymentApi(payload: DeploymentRequest): Promise<DeploymentJob> {

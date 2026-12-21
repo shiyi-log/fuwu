@@ -2,6 +2,12 @@
 
 更新时间为 2026-12-21（UTC）。
 
+## 2026-12-21（UTC）Fuwu 0.3.1 跨版本旧标签页和手工补登记候选
+
+- 活动目录未命中时，托管服务按原始指纹和摘要只读访问保留的历史版本，需在托管站点配置 Nginx 静态目录规则。更新包沿用本版与上一版兼容资源的并集。
+- 增加手工部署登记表、受权限保护的写入和查询、渠道筛选及来源标签。隔离 Chrome 已完成真实保存和回查，未创建部署任务。
+- 发布、线上原页面验证、跨版本等效测试与静态目录核对结果待记录。生产不写入虚构登记。
+
 ## 2026-12-21（UTC）Fuwu 0.3.0 连续升级与静态资源淘汰验收
 
 - [发行 PR #17](https://github.com/shiyi-work/fuwu/pull/17) 合并至 `3124c7296083afdcd3de9393e086ae27af95339c`。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/50724698328) 四项和[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/50724994312) 七项通过。[正式版 v0.3.0](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.0) 于 04:02:39 UTC 发布。沿用 0.2.9 的更新逻辑，认证接口和数据库结构保持不变。

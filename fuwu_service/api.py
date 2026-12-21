@@ -11,7 +11,7 @@ from typing import Any, Mapping
 from . import auth, aws_accounts, managed_servers
 from .administration import administration_store
 from .deployments import (deployment_inventory, import_lightsail_target, lightsail_profiles,
-                          list_deployment_records, list_deployments, queue_deployment, remove_lightsail_target)
+                          list_deployment_records, list_deployments, queue_deployment, register_manual_deployment, remove_lightsail_target)
 from .errors import ReleaseError
 from .rbac import RBAC
 from .release_service import ReleaseService
@@ -65,6 +65,7 @@ def requires_generated_request_id(path: str) -> bool:
         "/api/release-storage/sync-latest",
         "/api/release-storage/stage-remote",
         "/api/deployments",
+        "/api/deployment-records",
         "/api/installations",
         "/api/system-update",
     }
@@ -412,12 +413,23 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 code, response = 200, remove_lightsail_target(service, project_id, target_id, actor=actor, request_id=request_id)
             else:
                 raise ReleaseError("invalid_lightsail_instance", "请检查部署目标请求参数。", 422)
+        elif path == "/api/deployment-records" and method == "POST":
+            category, action, route = "release", "manual_deployment", path
+            rbac.require(authorization, "release.storage.read")
+            rbac.require(authorization, "release.storage.deploy")
+            if not request_secure:
+                raise ReleaseError("secure_transport_required", "secure connection is required", 400)
+            if query:
+                raise ReleaseError("invalid_query", "unexpected query parameters", 422)
+            project_id = _allowed_project(rbac, authorization, body.get("project"))
+            channel = validate_channel(body.get("channel"))
+            code, response = 201, register_manual_deployment(service, body, actor=actor)
         elif path == "/api/deployment-records" and method == "GET":
             category, action, route = "release", "deployment_records", path
             rbac.require(authorization, "release.storage.read")
             rbac.require(authorization, "release.storage.deploy")
-            allowed = {"project", "channel", "dateFrom", "dateTo", "status"}
-            if set(query) - allowed:
+            allowed = {"project", "channel", "dateFrom", "dateTo", "status", "includeManual"}
+            if set(query) - allowed or query.get("includeManual", "false") not in ("true", "false"):
                 raise ReleaseError("invalid_query", "deployment record query is invalid", 422)
             project_id = _allowed_project(rbac, authorization, query["project"]) if query.get("project") else None
             channel = validate_channel(query.get("channel", "beta"))
@@ -431,6 +443,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             code, response = 200, {"items": list_deployment_records(
                 service, project=project_id, project_ids=rbac.project_scope(authorization),
                 channel=channel, date_from=date_from, date_to=date_to, status=status_filter,
+                include_manual=query.get("includeManual") == "true",
             )}
         elif match := re.fullmatch(r"/api/deployments(?:/(targets|[0-9a-f]{32}))?", path):
             endpoint = match[1]

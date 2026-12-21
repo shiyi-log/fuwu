@@ -22,3 +22,12 @@ export function deploymentRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
+
+export function localDeploymentTime(value: string) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  // 夏令时跳过的本地时刻会被 Date 自动顺延，回算后必须与用户填写的分钟一致。
+  const wall = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  if (wall.toISOString().slice(0, 16) !== value) return null;
+  return date;
+}

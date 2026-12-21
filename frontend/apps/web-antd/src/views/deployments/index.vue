@@ -108,7 +108,7 @@ function selectProject(id: unknown) {
     <Alert v-if="!account" show-icon type="warning" message="需要同时拥有发行读取和服务器部署权限。" />
     <Spin v-else :spinning="loading">
       <div class="flex flex-col gap-4">
-        <DeploymentRecords :projects="projects" />
+        <DeploymentRecords :key="account" :projects="projects" :current-project="project" />
         <Card>
           <div class="flex flex-wrap items-center gap-3">
             <span class="font-medium">项目</span>

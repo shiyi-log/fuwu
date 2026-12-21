@@ -111,6 +111,13 @@ class SQLiteRepository:
                 ON deployment_records(deployment_date, channel, project_id);
             CREATE INDEX IF NOT EXISTS deployment_records_by_project
                 ON deployment_records(project_id, deployment_date);
+            CREATE TABLE IF NOT EXISTS manual_deployment_records (
+                record_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                channel TEXT NOT NULL, version TEXT NOT NULL, deployed_at TEXT NOT NULL,
+                target_name TEXT NOT NULL, artifact TEXT NOT NULL, sha256 TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL,
+                UNIQUE(project_id, channel, version, target_name, deployed_at)
+            );
             CREATE TABLE IF NOT EXISTS installation_jobs (
                 job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL,
                 project_id TEXT NOT NULL REFERENCES projects(id), machine TEXT NOT NULL,
@@ -369,6 +376,17 @@ class SQLiteRepository:
             )
         self._commit()
 
+    def insert_manual_deployment(self, record: Mapping[str, Any]) -> None:
+        cursor = self.conn.execute(
+            "INSERT INTO manual_deployment_records(record_id,project_id,channel,version,deployed_at,"
+            "target_name,artifact,sha256,actor,created_at) "
+            "VALUES (:jobId,:project,:channel,:version,:deployedAt,:targetName,:artifact,:sha256,:actor,:createdAt) "
+            "ON CONFLICT(project_id,channel,version,target_name,deployed_at) DO NOTHING", record,
+        )
+        if cursor.rowcount != 1:
+            raise ReleaseError("deployment_record_exists", "deployment record already exists", 409)
+        self._commit()
+
     def list_deployment_records(
         self,
         project_ids: Iterable[str] | None = None,
@@ -378,6 +396,7 @@ class SQLiteRepository:
         date_from: str | None = None,
         date_to: str | None = None,
         status: str | None = None,
+        include_manual: bool = False,
     ) -> list[dict[str, Any]]:
         predicates: list[str] = ["channel=?"]
         args: list[Any] = [validate_channel(channel)]
@@ -399,12 +418,30 @@ class SQLiteRepository:
         if status is not None:
             predicates.append("status=?")
             args.append(status)
+        # 旧客户端仅理解自动任务，只有显式请求时才合并手工登记并标识来源。
+        source = "deployment_records"
+        extra = ""
+        order = "updated_at"
+        if include_manual:
+            source = """(
+                SELECT job_id, deployment_date, project_id, channel, version, artifact, target_id,
+                       target_name, status, progress, message, error_code, sha256, size, actor,
+                       created_at, updated_at, 'automatic' AS source, updated_at AS deployed_at
+                  FROM deployment_records
+                UNION ALL
+                SELECT record_id, substr(deployed_at,1,10), project_id, channel, version, artifact, '',
+                       target_name, 'succeeded', 100, '手工补登记，未经自动部署核验', NULL, sha256, NULL,
+                       actor, created_at, created_at, 'manual', deployed_at
+                  FROM manual_deployment_records
+            )"""
+            extra = ",source,deployed_at AS deployedAt"
+            order = "deployed_at"
         rows = self.conn.execute(
             "SELECT job_id AS jobId, deployment_date AS deploymentDate, project_id AS project, channel, version, artifact, "
             "target_id AS targetId, target_name AS targetName, status, progress, message, error_code AS errorCode, "
-            "sha256, size, actor, created_at AS createdAt, updated_at AS updatedAt "
-            "FROM deployment_records WHERE " + " AND ".join(predicates) +
-            " ORDER BY deployment_date DESC, updated_at DESC, job_id DESC",
+            "sha256, size, actor, created_at AS createdAt, updated_at AS updatedAt" + extra +
+            " FROM " + source + " WHERE " + " AND ".join(predicates) +
+            " ORDER BY deployment_date DESC, " + order + " DESC, job_id DESC",
             args,
         )
         return [dict(row) for row in rows]

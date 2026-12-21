@@ -8,6 +8,7 @@ import secrets
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime, timezone
 from typing import Any, BinaryIO, Mapping
 
 from . import aws_accounts, managed_servers
@@ -19,7 +20,7 @@ from .repository import SQLiteRepository
 from .ssh_deploy import (
     DeployTarget, bind_profile, deployment_profiles, load_targets, login_ready, send_artifact, validate_artifact_name,
 )
-from .validation import now_iso, project_value, validate_channel, validate_version
+from .validation import json_bytes, now_iso, project_value, safe_digest, validate_channel, validate_version
 
 _executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="fuwu-ssh-deploy")
 _probes = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fuwu-ssh-check")
@@ -251,6 +252,60 @@ def list_deployments(service: ReleaseService, project: str, job_id: str | None =
         return jobs
 
 
+def register_manual_deployment(service: ReleaseService, body: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
+    """登记已完成的外部部署。只访问台账和项目权限，不解析 SSH 目标或创建任务。"""
+    required = {"project", "channel", "version", "targetName", "deployedAt", "requestId"}
+    invalid = ReleaseError("invalid_manual_deployment", "invalid manual deployment record", 422)
+    if (not required <= body.keys() or body.keys() - required - {"artifact", "sha256"}
+            or not all(isinstance(value, str) for value in body.values())):
+        raise invalid
+    request_id = body["requestId"]
+    project = project_value(validate_project_id, body["project"])
+    channel = validate_channel(body["channel"])
+    version = validate_version(body["version"])
+    target = body["targetName"].strip()
+    artifact = body.get("artifact", "").strip()
+    digest = body.get("sha256", "").lower()
+    if (not re.fullmatch(r"[0-9a-f]{32}", request_id) or len(version) > 64
+            or not re.fullmatch(r"[\w\u4e00-\u9fff.\-:()（）\[\] ]{1,128}", target)
+            or not any(c.isalnum() for c in target)
+            or (digest and not re.fullmatch(r"[0-9a-f]{64}", digest))):
+        raise invalid
+    if artifact:
+        validate_artifact_name(artifact)
+    try:
+        if not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+            r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", body["deployedAt"],
+        ):
+            raise invalid
+        deployed = datetime.fromisoformat(body["deployedAt"])
+        if deployed.tzinfo is None or deployed > datetime.now(timezone.utc):
+            raise invalid
+        when = deployed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    except (ValueError, OverflowError):
+        raise invalid from None
+    fields = dict(project=project, channel=channel, version=version, targetName=target,
+                  deployedAt=when, artifact=artifact, sha256=digest)
+    scope = dict(project_id=project, channel=channel, actor=actor, fingerprint=safe_digest(json_bytes(fields)))
+    with _repository(service) as repo, repo.atomic():
+        _require_active(repo, project)
+        cached = repo.idempotency_get(request_id, operation="manual_deployment", **scope)
+        if cached:
+            return cached[1]
+        record_id = "manual-" + secrets.token_hex(16)
+        now = now_iso()
+        record = dict(fields, jobId=record_id, source="manual", deploymentDate=when[:10],
+                      targetId="", status="succeeded", progress=100, size=None, errorCode=None,
+                      message="手工补登记，未经自动部署核验", actor=actor, createdAt=now, updatedAt=now)
+        repo.insert_manual_deployment(record)
+        repo.audit_event("manual_deployment", project_id=project, version=version, channel=channel,
+                         actor=actor, request_id=request_id, details={"recordId": record_id, "deployedAt": when})
+        response = {"record": record}
+        repo.idempotency_put(request_id, "manual_deployment", 201, response, **scope)
+        return response
+
+
 def list_deployment_records(
     service: ReleaseService,
     *,
@@ -260,6 +315,7 @@ def list_deployment_records(
     date_from: str | None = None,
     date_to: str | None = None,
     status: str | None = None,
+    include_manual: bool = False,
 ) -> list[dict[str, Any]]:
     with _repository(service) as repo:
         return repo.list_deployment_records(
@@ -269,6 +325,7 @@ def list_deployment_records(
             date_from=date_from,
             date_to=date_to,
             status=status,
+            include_manual=include_manual,
         )
 
 
