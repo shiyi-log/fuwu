@@ -250,6 +250,19 @@ docker compose exec api uv run --frozen --no-dev python -m fuwu_service.accounts
 
 Compose 启动 MySQL 和 Redis 作为可选部署服务；当前发行、账号、设置与审计仓库仍使用 SQLite。Django migration 仅管理 Django 自有模型，不会迁移发行领域数据。接入其他数据库前必须实现对应仓库适配器、迁移、备份与历史数据读回测试。
 
+## 指定公开仓库匿名读取
+
+全局 GitHub 授权有效，但某个公开仓库的组织策略拒绝该令牌时，可在 Fuwu 服务端的环境文件中仅列入已确认公开的仓库。多个仓库用英文逗号分隔。
+
+```dotenv
+FUWU_PUBLIC_GITHUB_REPOSITORIES=example-org/demo,example-org/another
+```
+
+- 默认为空。按项目登记的 `owner/repo` 完整匹配，忽略大小写和两端空白。不能使用组织前缀、网址或通配符。未命中时沿用原有授权。
+- 这项设置影响 README、正式 Release 发现、清单与制品下载、手动和定时同步。不会更改项目访问权限、全局凭据、GitHub 授权检查或 Fuwu 自身在线更新。
+- 修改后重启 Fuwu 服务，使用 Compose 时重建 API 容器。用项目说明和最新正式版本接口核对目标仓库，再核对另一个使用全局授权的项目。
+- 匿名读取受 GitHub 公共请求额度限制。若仓库转为私有或无法匿名读取，系统按原接口返回错误，不自动改用其他身份。需要恢复时移除该项并重启，确认全局令牌有对应仓库的读取权限。
+
 ## S3 兼容存储
 
 通过 `.env` 设置 `FUWU_STORAGE=s3`，并填写 `FUWU_S3_BUCKET`、`FUWU_S3_REGION`、`FUWU_S3_ENDPOINT` 和 `FUWU_S3_PREFIX`。示例环境文件使用占位值，不绑定实际存储目标。

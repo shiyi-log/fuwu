@@ -8,7 +8,7 @@ from threading import Event
 
 from .administration import administration_store
 from .errors import ReleaseError
-from .github_auth import get_github_authorization_store
+from .github_auth import get_github_authorization_store, github_project_token
 from .release_service import ReleaseService
 
 
@@ -20,10 +20,10 @@ def poll_github_releases(service: ReleaseService, *, channel: str = "stable") ->
     """按启用项目逐一检查，单个项目失败不影响其他项目。"""
     projects = [project for project in service.repository.list_projects() if project["active"]]
     logger.info("Scheduled GitHub release check started projects=%s", len(projects))
-    github_token = get_github_authorization_store().get_token() if projects else None
     failures = 0
     for project in projects:
         try:
+            github_token = github_project_token(project["repository"], get_github_authorization_store)
             service.sync_new_github_releases(project["id"], project["repository"], channel=channel, github_token=github_token)
         except ReleaseError as error:
             failures += 1

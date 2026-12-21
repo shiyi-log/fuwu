@@ -21,6 +21,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
@@ -98,6 +99,15 @@ def github_required_repository(env: Mapping[str, str] | None = None) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value.strip()):
         raise ReleaseError("github_repository_config_invalid", "GitHub repository configuration is invalid", 503)
     return value.strip()
+
+
+def github_project_token(repository: str, get_store: Callable[[], GitHubAuthorizationStore]) -> str | None:
+    """只按已登记仓库全名选择读取身份，命中公开仓库时不访问凭据文件。"""
+    configured = os.environ.get("FUWU_PUBLIC_GITHUB_REPOSITORIES", "")
+    name = repository.lower()
+    if any(item.isascii() and item.strip().lower() == name for item in configured.split(",")):
+        return None
+    return get_store().get_token()
 
 
 class _Opener(Protocol):

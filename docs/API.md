@@ -130,9 +130,9 @@
 
 `PATCH /api/projects/{id}` 可更新非空的 `name`、`description`、`public_api`、`build_instructions` 和布尔 `active`。仓库绑定创建后不可修改，已有发行记录不会随项目说明变更而改写。
 
-`GET /api/projects/{id}/documentation` 按当前账号的项目范围直接读取项目绑定 GitHub 仓库的根目录 README，并返回 `project`、`repository`、`path`、`sha`、`content` 和安全的 `sourceUrl` 元数据。公开仓库不需要 PAT；如果服务端已配置全局 GitHub 授权，接口会仅在服务端向 GitHub 请求时使用它，以支持私有仓库。响应不包含授权令牌，README 也不写入 Fuwu 项目记录。读取失败时返回固定的 `github_documentation_not_found`、`github_documentation_unavailable`、`github_documentation_invalid` 或 `github_documentation_too_large` 错误，不回显 GitHub 响应正文，也不会回退到数据库中的旧说明。
+`GET /api/projects/{id}/documentation` 按当前账号的项目范围直接读取项目绑定 GitHub 仓库的根目录 README，并返回 `project`、`repository`、`path`、`sha`、`content` 和安全的 `sourceUrl` 元数据。公开仓库可以通过服务端的 `FUWU_PUBLIC_GITHUB_REPOSITORIES` 指定匿名读取。其他项目沿用已配置的全局 GitHub 授权。响应不包含授权令牌，README 也不写入 Fuwu 项目记录。读取失败时返回固定的 `github_documentation_not_found`、`github_documentation_unavailable`、`github_documentation_invalid` 或 `github_documentation_too_large` 错误，不回显 GitHub 响应正文，也不会回退到数据库中的旧说明。
 
-GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/github-authorization` 管理，是所有项目远端 Release staging 共用的全局配置。请求需要 `settings.manage`；`POST`、`DELETE` 和 `POST /api/settings/github-authorization/check` 还必须使用 HTTPS（本机回环连接可用于初始化）。`POST` 请求仅接受 `{ "token": "..." }`，服务端调用 GitHub `/user` 校验账号身份并检查绑定仓库的读取权限；账号对仓库拥有写入或管理权限不会阻止读取检查，`permissionCheck.readOnly` 只反映账号权限状态。远端 staging 时会将项目仓库与登记值绑定，并使用该全局令牌访问 GitHub Release。响应只包含 `authorized`、`login`、`node_id`、`scopes`、`authorizedAt` 和不含凭据的 `permissionCheck` 元数据；令牌只保存在服务端配置的 0600 secrets 文件，不进入 SQLite、操作日志或任何 API 响应。`POST /api/settings/github-authorization/check` 重新校验既有授权而不刷新保存时间，`DELETE` 会撤销全局授权。
+GitHub 授权通过系统设置中的 `GET`、`POST`、`DELETE /api/settings/github-authorization` 管理，是默认的全局配置。服务端按已登记的完整仓库名选择读取身份，指定的公开仓库读取项目说明、发现版本、远端暂存、手动和定时同步时都不发送令牌。客户端不能指定读取身份，账号授权检查仍校验令牌。请求需要 `settings.manage`；`POST`、`DELETE` 和 `POST /api/settings/github-authorization/check` 还必须使用 HTTPS（本机回环连接可用于初始化）。`POST` 请求仅接受 `{ "token": "..." }`，服务端调用 GitHub `/user` 校验账号身份并检查绑定仓库的读取权限；账号对仓库拥有写入或管理权限不会阻止读取检查，`permissionCheck.readOnly` 只反映账号权限状态。远端暂存按登记仓库及服务端的公开仓库配置选择读取方式。响应只包含 `authorized`、`login`、`node_id`、`scopes`、`authorizedAt` 和不含凭据的 `permissionCheck` 元数据；令牌只保存在服务端配置的 0600 secrets 文件，不进入 SQLite、操作日志或任何 API 响应。`POST /api/settings/github-authorization/check` 重新校验既有授权而不刷新保存时间，`DELETE` 会撤销全局授权。
 
 ## 版本与发行查询
 
@@ -188,7 +188,7 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 
 发行管理页会在“GitHub 最新正式版”卡片内显示检查和同步失败的具体原因，例如缺少 `manifest.json` 或 `SHA256SUMS`。会话过期仍由统一认证流程处理。
 
-`POST /api/release-storage/stage-remote` 支持通过全局 GitHub 授权读取私有或公开 Release；未提供 `project` 时使用匿名公开访问。提供 `project` 时，服务端使用系统设置中的全局令牌，并强制仓库与项目绑定一致。服务端根据仓库和标签读取 GitHub Release 元数据，只接受非 draft、非 prerelease 的版本，并将调用方明确列出的根级资产下载到服务端受保护的 staging job。下载优先使用 GitHub Release asset 的 API 地址 `/repos/{owner}/{repo}/releases/assets/{id}`，并以 `Accept: application/octet-stream` 请求；没有 asset `id` 的兼容元数据才使用经过主机校验的 `browser_download_url`。跨主机重定向只允许 GitHub API 或 GitHub 下载域名，并会移除跨主机转发的授权头。请求必须同时提供待发布的 `manifest`；服务端下载并校验远端 `SHA256SUMS` 与 manifest，之后仍须调用普通 publish 接口。普通 staging 响应只包含 job/status 和 staging 引用；该接口不接受任意 URL、请求体凭据或本机路径，也不会更新 `latest.json`。
+`POST /api/release-storage/stage-remote` 支持通过全局 GitHub 授权读取私有或公开 Release；未提供 `project` 时使用匿名公开访问。提供 `project` 时，服务端强制仓库与项目绑定一致，按该绑定选择匿名读取或沿用全局授权。服务端根据仓库和标签读取 GitHub Release 元数据，只接受非 draft、非 prerelease 的版本，并将调用方明确列出的根级资产下载到服务端受保护的 staging job。下载优先使用 GitHub Release asset 的 API 地址 `/repos/{owner}/{repo}/releases/assets/{id}`，并以 `Accept: application/octet-stream` 请求；没有 asset `id` 的兼容元数据才使用经过主机校验的 `browser_download_url`。跨主机重定向只允许 GitHub API 或 GitHub 下载域名，并会移除跨主机转发的授权头。请求必须同时提供待发布的 `manifest`；服务端下载并校验远端 `SHA256SUMS` 与 manifest，之后仍须调用普通 publish 接口。普通 staging 响应只包含 job/status 和 staging 引用；该接口不接受任意 URL、请求体凭据或本机路径，也不会更新 `latest.json`。
 
 将 `latest=true` 与 `project`、`staging_ref` 一起提交时，服务端会在同一个 staging 请求中自动执行上述发现、读取 manifest、下载资产和校验步骤，无需客户端提交 `tag`、`assets` 或 `manifest`。成功响应额外包含脱敏的 `release` 摘要；staging 仍须由后续普通 publish 接口提交。进入、切换项目和刷新发行管理页只查询数据。点击同步时，页面调用 `POST /api/release-storage/sync-latest` 完成 staging 与发布。
 

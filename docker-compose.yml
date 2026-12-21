@@ -1,6 +1,6 @@
 services:
   api:
-    image: fuwu-api:${FUWU_IMAGE_TAG:-0.2.7}
+    image: fuwu-api:${FUWU_IMAGE_TAG:-0.2.8}
     build:
       context: .
       dockerfile: Dockerfile
@@ -24,6 +24,7 @@ services:
       FUWU_S3_ENDPOINT: ${FUWU_S3_ENDPOINT:-https://s3.your-region-1.amazonaws.com}
       FUWU_S3_TIMEOUT: ${FUWU_S3_TIMEOUT:-300}
       FUWU_AUTH_TOKENS: ${FUWU_AUTH_TOKENS:-{}}
+      FUWU_PUBLIC_GITHUB_REPOSITORIES: ${FUWU_PUBLIC_GITHUB_REPOSITORIES:-}
       FUWU_GITHUB_CREDENTIALS_FILE: ${FUWU_GITHUB_CREDENTIALS_FILE:-/data/private/github_accounts.json}
       FUWU_ALLOW_ROLLBACK_NON_SUPERADMIN: ${FUWU_ALLOW_ROLLBACK_NON_SUPERADMIN:-0}
       # Enable only after configuring the frontend trusted-peer allowlist.
@@ -53,7 +54,7 @@ services:
       retries: 10
 
   frontend:
-    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.2.7}
+    image: fuwu-frontend:${FUWU_IMAGE_TAG:-0.2.8}
     build:
       context: ./frontend
       dockerfile: Dockerfile

@@ -50,8 +50,8 @@ class ReleaseJobTests(unittest.TestCase):
         self.admin = AdministrationStore(self.root / "state.sqlite3")
         self.addCleanup(self.admin.conn.close)
         self.enterContext(patch("fuwu_service.api.administration_store", return_value=self.admin))
-        auth = self.enterContext(patch.object(release_jobs, "get_github_authorization_store"))
-        auth.return_value.get_token.return_value = "secret-placeholder"
+        self.auth = self.enterContext(patch.object(release_jobs, "get_github_authorization_store"))
+        self.auth.return_value.get_token.return_value = "secret-placeholder"
         repository = SQLiteRepository(self.root / "state.sqlite3")
         self.addCleanup(repository.conn.close)
         repository.create_project({"id": "demo", "name": "Demo", "repository": "owner/demo"})
@@ -77,6 +77,16 @@ class ReleaseJobTests(unittest.TestCase):
                 return data["job"]
             time.sleep(0.01)
         self.fail("同步任务未在限时内结束")
+
+    def test_worker_skips_credentials_for_registered_public_repository(self):
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="owner/demo"), \
+             patch.object(self.service, "sync_latest_github_release", return_value=(200, {})) as sync:
+            job = self.wait_for_completion(self.queue())
+        self.assertEqual(job["status"], "succeeded", job)
+        self.auth.assert_not_called()
+        sync.assert_called_once()
+        self.assertEqual(sync.call_args.args, ("demo", "owner/demo", "stable"))
+        self.assertIsNone(sync.call_args.kwargs["github_token"])
 
     def test_api_worker_publishes_downloadable_artifact_and_retry_is_idempotent(self):
         package = b"sample package"

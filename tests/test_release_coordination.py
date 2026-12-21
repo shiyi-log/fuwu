@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from fuwu_service.administration import AdministrationStore
 from fuwu_service.api import handle_api
 from fuwu_service.core import MemoryObjectStore, RBAC, ReleaseError, ReleaseService, SQLiteRepository
-from fuwu_service.release_polling import POLL_INTERVAL_SECONDS, run_release_polling
+from fuwu_service.release_polling import POLL_INTERVAL_SECONDS, poll_github_releases, run_release_polling
 from fuwu_service.storage_settings import update_storage_settings
 
 
@@ -107,6 +107,29 @@ class ReleaseCoordinationTests(unittest.TestCase):
         self.assertEqual(stop.wait.call_args_list[0].args, (POLL_INTERVAL_SECONDS,))
         versions.assert_called_once_with("demo", "beta")
         discover.assert_called_once_with("owner/demo", (1, 0, 3), github_token=None)
+
+    def test_polling_selects_credentials_per_repository(self):
+        self.service.repository.ensure_project("private", repository="owner/demo-private")
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="owner/demo"), \
+             patch("fuwu_service.release_polling.get_github_authorization_store") as auth, \
+             patch.object(self.service, "sync_new_github_releases") as sync:
+            auth.return_value.get_token.return_value = "secret-placeholder"
+            poll_github_releases(self.service)
+        auth.return_value.get_token.assert_called_once_with()
+        self.assertEqual(sync.call_count, 2)
+        sync.assert_any_call("demo", "owner/demo", channel="stable", github_token=None)
+        sync.assert_any_call("private", "owner/demo-private", channel="stable", github_token="secret-placeholder")
+
+    def test_private_credential_error_does_not_block_public_repository_polling(self):
+        self.service.repository.ensure_project("alpha", repository="owner/private")
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="owner/demo"), \
+             patch("fuwu_service.release_polling.get_github_authorization_store") as auth, \
+             patch.object(self.service, "sync_new_github_releases") as sync, \
+             self.assertLogs("fuwu_service.release_polling", level="WARNING") as logs:
+            auth.return_value.get_token.side_effect = ReleaseError("github_credentials_unavailable", "test", 503)
+            poll_github_releases(self.service)
+        self.assertIn("project=alpha code=github_credentials_unavailable", logs.output[0])
+        sync.assert_called_once_with("demo", "owner/demo", channel="stable", github_token=None)
 
     def test_scheduled_sync_rechecks_project_after_remote_lookup(self):
         def discovery(*args, **kwargs):

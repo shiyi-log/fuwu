@@ -18,6 +18,7 @@ from .release_service import ReleaseService
 from .validation import PROJECT_RE, validate_channel
 from .github_auth import (
     get_github_authorization_store,
+    github_project_token,
     github_required_repository,
     read_github_repository_readme,
     verify_github_repository_access,
@@ -212,11 +213,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 project = service.repository.get_project(project_id)
                 if not project:
                     raise ReleaseError("project_not_found", "project was not found", 404)
-                # Public GitHub repositories are readable without a PAT.  A
-                # configured server-side token is optional and only enables
-                # documentation reads for private repositories; it never
-                # comes from the request or gets returned to the client.
-                github_token = _github_authorizations().get_token()
+                github_token = github_project_token(project["repository"], _github_authorizations)
                 response = read_github_repository_readme(project["repository"], token=github_token)
                 response["project"] = project_id
                 code = 200
@@ -267,7 +264,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             project = service.repository.get_project(project_id)
             if project is None or not project["active"]:
                 raise ReleaseError("project_not_found", "project was not found", 404)
-            github_token = _github_authorizations().get_token()
+            github_token = github_project_token(project["repository"], _github_authorizations)
             response = service.discover_latest_github_release(project["repository"], github_token=github_token)
             response["project"] = project_id
             code = 200
@@ -299,7 +296,7 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
                 if supplied_repository is not None and supplied_repository != project["repository"]:
                     raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
                 remote_request["repository"] = project["repository"]
-                github_token = _github_authorizations().get_token()
+                github_token = github_project_token(project["repository"], _github_authorizations)
             code, response = service.stage_remote_release(remote_request, actor=actor, request_id=request_id,
                 github_token=github_token, project_id=project_id)
         elif path in {"/api/release-storage/publish", "/api/release-storage/rollback"} and method == "POST":

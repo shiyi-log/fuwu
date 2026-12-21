@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Mapping
 
 from .errors import ReleaseError
-from .github_auth import get_github_authorization_store
+from .github_auth import get_github_authorization_store, github_project_token
 from .job_locks import acquire_job_lock as _lock
 from .release_service import ReleaseService
 from .runtime_config import release_sync_directory
@@ -187,7 +187,7 @@ def _run_worker(job_id: str, service: ReleaseService, worker_lock: BinaryIO) -> 
                 raise ReleaseError("project_not_found", "project was not found", 404)
             code, result = service.sync_latest_github_release(
                 project, record["repository"], job["channel"], actor=job["actor"], request_id="req-" + job_id,
-                github_token=get_github_authorization_store().get_token(),
+                github_token=github_project_token(record["repository"], get_github_authorization_store),
             )
             job.update(status="succeeded", message="release sync completed", result={"statusCode": code, **result})
         except Exception as error:

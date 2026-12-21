@@ -18,6 +18,8 @@ fuwu 为多个软件项目提供发行记录、制品校验、稳定版与测试
 
 项目注册时保存 GitHub `owner/repository` 作为代码来源。管理台的“项目说明”页面通过 `GET /api/projects/{id}/documentation` 直接读取该仓库根目录的 `README.md`，所以项目的安装方法、构建入口和使用说明只需在原项目 GitHub README 中维护。公开仓库不需要 PAT；私有仓库可使用 Fuwu 系统设置中受保护的全局 GitHub 授权。读取失败会显示固定错误，不会用 Fuwu 数据库中旧的说明字段伪装成最新内容。
 
+若公开仓库不接受全局令牌，可在服务端设置 `FUWU_PUBLIC_GITHUB_REPOSITORIES=example-org/demo` 并重启。只对完整匹配的仓库匿名读取 README、发行清单和制品。其他项目沿用全局授权，详见[公开仓库配置](docs/DEPLOYMENT.md#指定公开仓库匿名读取)。
+
 ## 本地启动
 
 需要 Python 3.14 和 uv。在仓库根目录运行：

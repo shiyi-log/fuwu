@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import tempfile
@@ -225,6 +227,67 @@ class ManagementApiTests(unittest.TestCase):
         discover.assert_called_once_with("owner/alpha", github_token=None)
         self.assertEqual(self.call("GET", "/api/release-storage/latest", token=token, query={"project": "beta"})[0], 403)
         self.assertEqual(self.call("POST", "/api/release-storage/sync-latest", token=token, body={"project": "alpha"})[0], 403)
+
+    def test_public_project_readme_and_latest_skip_credentials_by_exact_repository(self):
+        token = self.login()
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="other/demo, OWNER/Alpha ,owner/*,owner/bet"), \
+             patch("fuwu_service.api._github_authorizations") as auth, \
+             patch("fuwu_service.api.read_github_repository_readme", return_value={}) as readme, \
+             patch.object(self.service, "discover_latest_github_release", return_value={}) as latest:
+            auth.return_value.get_token.return_value = "test-placeholder"
+            for project, expected in (("alpha", None), ("beta", "test-placeholder")):
+                self.assertEqual(self.call("GET", f"/api/projects/{project}/documentation", token=token)[0], 200)
+                self.assertEqual(self.call("GET", "/api/release-storage/latest", token=token,
+                                           query={"project": project, "repository": "owner/alpha"})[0], 200)
+                readme.assert_called_with("owner/" + project, token=expected)
+                latest.assert_called_with("owner/" + project, github_token=expected)
+                if project == "alpha":
+                    auth.assert_not_called()
+
+    def test_public_project_staging_omits_authorization_for_all_github_requests(self):
+        token = self.login()
+        package = b"test package"
+        digest = hashlib.sha256(package).hexdigest()
+        release = {"id": 123, "tag_name": "v1.0.0", "draft": False, "prerelease": False,
+                   "assets": [{"id": 1, "name": "manifest.json"}, {"id": 2, "name": "app.tgz"},
+                              {"id": 3, "name": "SHA256SUMS"}]}
+        manifest = {"schemaVersion": 1, "repository": "owner/alpha", "version": "1.0.0", "tag": "v1.0.0",
+                    "draft": False, "prerelease": False, "releaseId": "release-1", "revision": "a" * 40,
+                    "assets": {"python": {"path": "app.tgz", "sha256": digest, "size": len(package)}}}
+        payload = {"project": "alpha", "staging_ref": "public-test", "latest": True}
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="owner/alpha", FUWU_RELEASE_SYNC_DIR=str(self.root / "locks")), \
+             patch("fuwu_service.api._github_authorizations") as auth, \
+             patch("fuwu_service.github_releases.urllib.request.build_opener") as opener:
+            auth.return_value.get_token.return_value = "test-placeholder"
+            send = opener.return_value.open
+            send.side_effect = [io.BytesIO(data) for data in (
+                json.dumps([release]).encode(), json.dumps(manifest).encode(),
+                package, f"{digest}  app.tgz\n".encode(),
+            )]
+            status, _ = self.call("POST", "/api/release-storage/stage-remote", token=token,
+                                  body={**payload, "repository": "owner/beta"})
+            self.assertEqual(status, 409)
+            send.assert_not_called()
+            status, _ = self.call("POST", "/api/release-storage/stage-remote", token=token, body=payload)
+            self.assertEqual(status, 201)
+            self.assertEqual(send.call_count, 4)
+            self.assertTrue(all(not call.args[0].has_header("Authorization") for call in send.call_args_list))
+            auth.assert_not_called()
+
+    def test_github_rejection_never_retries_with_a_different_identity(self):
+        token = self.login()
+        with patch.dict(os.environ, FUWU_PUBLIC_GITHUB_REPOSITORIES="owner/alpha"), \
+             patch("fuwu_service.api._github_authorizations") as auth, \
+             patch("fuwu_service.github_releases.urllib.request.build_opener") as opener:
+            auth.return_value.get_token.return_value = "test-placeholder"
+            send = opener.return_value.open
+            send.side_effect = urllib.error.HTTPError("https://api.github.com/", 403, "denied", {}, None)
+            for project in ("alpha", "beta"):
+                send.reset_mock()
+                status, result = self.call("GET", "/api/release-storage/latest", token=token, query={"project": project})
+                self.assertEqual((status, result["code"]), (502, "remote_release_unavailable"))
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[0].has_header("Authorization"), project == "beta")
 
     def test_sync_latest_endpoint_requires_publish_and_uses_registered_repository(self):
         token = self.login()
