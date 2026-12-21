@@ -32,7 +32,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 BASE_DEFAULT = "https://fuwu.1213.cc/api/downloads/heyue"
 PROJECT = "heyue"
-REPOSITORY = "shiyi-log/heyue"
+REPOSITORY = "shiyi-work/heyue"
 PREFIX = "releases/heyue"
 MAX_METADATA = 2 * 1024 * 1024
 MAX_ARCHIVE = 512 * 1024 * 1024

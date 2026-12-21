@@ -55,6 +55,7 @@
 | `GET`、`POST` | `/api/projects` | 已登录查询；创建需 `projects.manage` 和全项目范围 | 200、201 |
 | `GET` | `/api/projects/{id}` | 项目范围 | 200 |
 | `PATCH` | `/api/projects/{id}` | `projects.manage` 和项目范围 | 200 |
+| `POST` | `/api/projects/{id}/repository-migration` | `projects.manage`、超级管理员、全项目范围及安全连接；项目不得已有发行或渠道指针 | 200 |
 | `GET`、`POST`、`DELETE` | `/api/settings/github-authorization` | `settings.manage`；写入需安全连接 | 200 |
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
@@ -130,6 +131,8 @@
 `id`、`name` 和 `repository` 必填。`id` 为 1 至 63 位小写 slug，允许点、下划线和连字符，不允许路径遍历。名称去除首尾空白后为 1 至 120 个字符；说明、公共 API 和构建方式文本最长各 12,000 个字符。`repository` 接受 `owner/repo` 或不含凭据、查询参数、片段的 GitHub HTTPS 地址。
 
 `PATCH /api/projects/{id}` 可更新非空的 `name`、`description`、`public_api`、`build_instructions` 和布尔 `active`。仓库绑定创建后不可修改，已有发行记录不会随项目说明变更而改写。
+
+项目绑定仓库在普通 `PATCH` 中保持不变。首次发行前需要迁移仓库时，超级管理员可在安全连接上调用 `POST /api/projects/{id}/repository-migration`，请求体必须为 `{"from_repository":"old-owner/old-repo","to_repository":"new-owner/new-repo"}`。服务端会核对当前绑定，拒绝重复注册的目标仓库，并拒绝已经存在发行记录或渠道指针的项目。迁移会写入 `project_repository_migrated` 审计事件，不会上传制品或改变 stable 指针。
 
 `GET /api/projects/{id}/documentation` 按当前账号的项目范围直接读取项目绑定 GitHub 仓库的根目录 README，并返回 `project`、`repository`、`path`、`sha`、`content` 和安全的 `sourceUrl` 元数据。公开仓库可以通过服务端的 `FUWU_PUBLIC_GITHUB_REPOSITORIES` 指定匿名读取。其他项目沿用已配置的全局 GitHub 授权。响应不包含授权令牌，README 也不写入 Fuwu 项目记录。读取失败时返回固定的 `github_documentation_not_found`、`github_documentation_unavailable`、`github_documentation_invalid` 或 `github_documentation_too_large` 错误，不回显 GitHub 响应正文，也不会回退到数据库中的旧说明。
 
@@ -265,7 +268,7 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
   "tag":"v1.0.2",
   "staging_ref":"job-heyue-102",
   "assets":["heyue-python-1.0.2.tar.gz","heyue-docker-1.0.2-linux-amd64.tar.gz"],
-  "manifest": {"schemaVersion":1,"repository":"shiyi-log/heyue","version":"1.0.2","tag":"v1.0.2","revision":"...40位 SHA...","releaseId":"...","draft":false,"prerelease":false,"assets":{"docker":[],"python":[]}}
+  "manifest": {"schemaVersion":1,"repository":"shiyi-work/heyue","version":"1.0.2","tag":"v1.0.2","revision":"...40位 SHA...","releaseId":"...","draft":false,"prerelease":false,"assets":{"docker":[],"python":[]}}
 }
 ```
 

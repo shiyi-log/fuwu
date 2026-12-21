@@ -362,6 +362,35 @@ class ReleaseService:
             self.repository.audit_event("project_updated", project_id=project["id"], version=None, channel=None, actor=actor, request_id=request_id, details={"status": "updated", "changed_fields": sorted(request), "active": project["active"]})
             return 200, project
 
+    def migrate_project_repository(
+        self,
+        project_id: str,
+        from_repository: str,
+        to_repository: str,
+        *,
+        actor: str,
+        request_id: str,
+    ) -> tuple[int, dict[str, Any]]:
+        """Perform an explicit source migration before the first publication."""
+        with self.mutation(wait=False), self.repository.atomic():
+            project = self.repository.migrate_project_repository(project_id, from_repository, to_repository)
+            current = normalize_repository(project["repository"])
+            requested = normalize_repository(to_repository)
+            self.repository.audit_event(
+                "project_repository_migrated",
+                project_id=project["id"],
+                version=None,
+                channel=None,
+                actor=actor,
+                request_id=request_id,
+                details={
+                    "status": "already_migrated" if current == normalize_repository(from_repository) else "migrated",
+                    "from_repository": normalize_repository(from_repository),
+                    "to_repository": requested,
+                },
+            )
+            return 200, project
+
     @staticmethod
     def _idempotency_scope(operation: str, request: Mapping[str, Any], *, project: str, channel: str, actor: str) -> dict[str, str]:
         normalized = {key: value for key, value in request.items() if key != "requestId"}

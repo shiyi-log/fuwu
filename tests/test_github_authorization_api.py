@@ -72,14 +72,14 @@ class GitHubAuthorizationApiTests(unittest.TestCase):
         admin_token = self.login("admin", "Strong-Admin-Password-2026")
         secret = "github_pat_secret_value"
         identity = {"login": "release-bot", "node_id": "MDQ6VXNlcjE=", "scopes": ["repo"]}
-        permission_check = {"repository": "shiyi-log/heyue", "contents": "read", "metadata": "read", "readOnly": False}
+        permission_check = {"repository": "shiyi-work/heyue", "contents": "read", "metadata": "read", "readOnly": False}
         with patch("fuwu_service.api.verify_github_token", return_value=identity) as verify, \
              patch("fuwu_service.api.verify_github_repository_access", return_value=permission_check) as verify_repo:
             status, response = self.call("POST", "/api/settings/github-authorization", token=admin_token, body={"token": secret})
         self.assertEqual(status, 200, response)
         self.assertNotIn(secret, json.dumps(response))
         verify.assert_called_once_with(secret)
-        verify_repo.assert_called_once_with(secret, "shiyi-log/heyue")
+        verify_repo.assert_called_once_with(secret, "shiyi-work/heyue")
         self.assertEqual(response["permissionCheck"], permission_check)
         current = self.call("GET", "/api/settings/github-authorization", token=admin_token)[1]
         self.assertEqual(current["login"], "release-bot")
@@ -140,7 +140,7 @@ class GitHubAuthorizationApiTests(unittest.TestCase):
         self.assertNotEqual(malformed_payload["request_id"], "token-canary")
         malformed_error.exception.close()
 
-        permission_check = {"repository": "shiyi-log/heyue", "contents": "read", "metadata": "read", "readOnly": True}
+        permission_check = {"repository": "shiyi-work/heyue", "contents": "read", "metadata": "read", "readOnly": True}
         with patch("fuwu_service.api.verify_github_token", return_value=identity), \
              patch("fuwu_service.api.verify_github_repository_access", return_value=permission_check):
             request = urllib.request.Request(
@@ -179,7 +179,7 @@ class GitHubAuthorizationApiTests(unittest.TestCase):
         existing = "github_pat_existing"
         replacement = "github_pat_replacement"
         identity = {"login": "release-bot", "node_id": "MDQ6VXNlcjE=", "scopes": []}
-        permission_check = {"repository": "shiyi-log/heyue", "contents": "read", "metadata": "read", "readOnly": True}
+        permission_check = {"repository": "shiyi-work/heyue", "contents": "read", "metadata": "read", "readOnly": True}
         with patch("fuwu_service.api.verify_github_token", return_value=identity), \
              patch("fuwu_service.api.verify_github_repository_access", return_value=permission_check):
             self.assertEqual(self.call("POST", "/api/settings/github-authorization", token=admin_token, body={"token": existing})[0], 200)
@@ -197,7 +197,7 @@ class GitHubAuthorizationApiTests(unittest.TestCase):
         admin_token = self.login("admin", "Strong-Admin-Password-2026")
         secret = "github_pat_secret_check"
         identity = {"login": "release-bot", "node_id": "MDQ6VXNlcjE=", "scopes": []}
-        permission_check = {"repository": "shiyi-log/heyue", "contents": "read", "metadata": "read", "readOnly": True}
+        permission_check = {"repository": "shiyi-work/heyue", "contents": "read", "metadata": "read", "readOnly": True}
         with patch("fuwu_service.api.verify_github_token", return_value=identity), \
              patch("fuwu_service.api.verify_github_repository_access", return_value=permission_check):
             self.assertEqual(self.call("POST", "/api/settings/github-authorization", token=admin_token, body={"token": secret})[0], 200)
@@ -209,7 +209,7 @@ class GitHubAuthorizationApiTests(unittest.TestCase):
         self.assertEqual(response["permissionCheck"], permission_check)
         self.assertEqual(response["authorized"], True)
         verify.assert_called_once_with(secret)
-        verify_repo.assert_called_once_with(secret, "shiyi-log/heyue")
+        verify_repo.assert_called_once_with(secret, "shiyi-work/heyue")
         after = self.call("GET", "/api/settings/github-authorization", token=admin_token)[1]
         self.assertEqual(after, before)
 

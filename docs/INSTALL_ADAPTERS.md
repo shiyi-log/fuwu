@@ -16,7 +16,7 @@
 
 只在明确批准专用测试安装后启用此规则。示例向官方安装器传递 `--new-test-install`、`--network nile` 和 `--configuration web`。该确认允许官方安装器处理标为 blocked 的测试发行，不能视为生产验收。
 
-制品来自 `shiyi-log/heyue`。脚本使用同包官方校验器核对版本与提交，再将已验证的本地归档、版本和 revision 交给官方安装器。主机仍需能访问 `https://fuwu.1213.cc/api/downloads/heyue` 核对发行记录与校验表，以及联网安装工具链和运行依赖。缺少可用的稳定版记录时会失败。
+制品来自 `shiyi-work/heyue`。脚本使用同包官方校验器核对版本与提交，再将已验证的本地归档、版本和 revision 交给官方安装器。主机仍需能访问 `https://fuwu.1213.cc/api/downloads/heyue` 核对发行记录与校验表，以及联网安装工具链和运行依赖。缺少可用的稳定版记录时会失败。
 
 安装器启动 API、Web 和更新器，并检查健康状态。返回 `setup_required` 表示初始化页面已就绪。请从受控入口打开 `/api/setup`，在目标机按 Heyue 文档取得一次性初始化凭据，填写独立 MySQL、Redis 与首个管理员信息。示例不代填凭据、不启用链上业务。
 

@@ -71,7 +71,7 @@ GET {base}/{version}/heyue-python-{version}.tar.gz
 
 - `latest.json` 的 `project=heyue`、`channel=stable`、`tag=v<version>`、40 位 `revision`、`immutable=true` 和 `verificationSource=heyue-release-storage`。
 - `manifestKey` 必须属于 `releases/heyue/v<version>/manifest.json`，并且 manifest 原始字节的 SHA256 必须等于 `manifestSha256`。
-- manifest 的 `repository=shiyi-log/heyue`、`version`、`tag`、`revision`、`channel`、`draft=false`、`prerelease=false` 必须与 stable 指针一致。
+- manifest 的 `repository=shiyi-work/heyue`、`version`、`tag`、`revision`、`channel`、`draft=false`、`prerelease=false` 必须与 stable 指针一致。
 - `checksums.key` 必须属于同一个版本目录并且文件名为 `SHA256SUMS`；文件摘要和条目必须与 manifest 的 `checksums` 一致。
 - Python 资产必须来自 manifest 的 `assets.python`，其路径、大小和 SHA256 必须同时匹配 manifest 与 `SHA256SUMS`。
 - 归档解包必须拒绝绝对路径、`..`、反斜杠、重复成员、符号链接、硬链接和设备文件；解包后只执行已校验归档中的 `scripts/install_heyue.sh`。

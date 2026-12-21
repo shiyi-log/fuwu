@@ -98,7 +98,7 @@ class GitHubTokenVerificationTests(unittest.TestCase):
                     verify_github_repository_access("github_pat_example", "shiyi-log/heyue", opener=opener)
 
     def test_required_repository_is_configurable_without_accepting_arbitrary_urls(self):
-        self.assertEqual(github_required_repository({}), "shiyi-log/heyue")
+        self.assertEqual(github_required_repository({}), "shiyi-work/heyue")
         self.assertEqual(github_required_repository({"FUWU_GITHUB_REQUIRED_REPOSITORY": "owner/repo"}), "owner/repo")
         with self.assertRaisesRegex(ReleaseError, "repository configuration is invalid"):
             github_required_repository({"FUWU_GITHUB_REQUIRED_REPOSITORY": "https://github.com/owner/repo"})
