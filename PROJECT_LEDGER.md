@@ -2,6 +2,11 @@
 
 更新时间为 2026-12-21（UTC）。
 
+## 2026-12-21（UTC）Fuwu 0.3.0 连续升级与静态资源验收候选
+
+- 同步产品、管理台、镜像默认值与锁文件版本。沿用现有打包和更新逻辑，新增连续两次打包的回归测试，覆盖 0.2.8 独有资源淘汰、0.2.9 原生资源保留、共用文件去重和 0.3.0 本代索引。
+- 生产验收按[测试说明](docs/TESTING.md#9-生产升级后的核验)分别记录实际 502 自动恢复、原标签页退出再登录和静态文件清单。发布及生产结果待核验。
+
 ## 2026-12-21（UTC）Fuwu 0.2.9 原标签页退出与重新登录验收
 
 - [发行 PR #15](https://github.com/shiyi-work/fuwu/pull/15) 合并至 `57b5aa9b12de0fdd9c5b24a5754c34f5ed0adffe`。根据复审意见按单代计算资源大小，避免把待淘汰的资源重复计入限额。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/50707430569) 四项和[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/50707759544) 七项通过。[正式版](https://github.com/shiyi-work/fuwu/releases/tag/v0.2.9) 于 01:31:30 UTC 发布，无数据库迁移和认证 API 变更。

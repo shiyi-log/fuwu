@@ -127,3 +127,30 @@ def test_budget_limits_current_build_independently(tmp_path, dist, monkeypatch):
     old = previous(tmp_path, {BUTTON: b"old"})
     with pytest.raises(ValueError, match="current frontend exceeds asset budget"):
         bundle.include_previous_assets(dist, old, "0.2.9", OLD_SHA)
+
+
+def test_three_releases_keep_only_native_and_immediate_predecessor(tmp_path, dist):
+    """连续打包两次，检查实际输出和下一轮索引，避免把继承资源再次发布。"""
+    (dist / "css").mkdir()
+    (dist / STYLE).write_bytes(b"shared")
+    old = previous(tmp_path, {BUTTON: b"old", SCRIPT: b"old-entry", STYLE: b"shared"})
+    index = bundle.include_previous_assets(dist, old, "0.2.9", OLD_SHA)
+    assert index == {CURRENT: digest(b"current-button"), STYLE: digest(b"shared")}
+
+    def files(root):
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    middle = files(dist)
+    assert middle[BUTTON] == b"old" and middle[SCRIPT] == b"old-entry"
+    previous(tmp_path, middle, "0.2.9", frontendAssets=index)
+    new = tmp_path / "next"
+    (new / "js").mkdir(parents=True)
+    (new / "css").mkdir()
+    (new / "index.html").write_bytes(b"new")
+    (new / STYLE).write_bytes(b"shared")
+    latest = "js/button-Xy123456.js"
+    (new / latest).write_bytes(b"new-button")
+    native = bundle.include_previous_assets(new, tmp_path, "0.3.0", OLD_SHA)
+    assert files(new) == {"index.html": b"new", latest: b"new-button",
+                          CURRENT: b"current-button", STYLE: b"shared"}
+    assert native == {latest: digest(b"new-button"), STYLE: digest(b"shared")}
