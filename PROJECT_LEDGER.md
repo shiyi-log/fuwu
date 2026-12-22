@@ -1,6 +1,15 @@
 # 项目台账
 
-更新时间为 2026-12-21（UTC）。
+更新时间为 2026-12-22（UTC）。
+
+## 2026-12-22（UTC）Fuwu 0.3.2 生产升级与 Heyue v1.2.14 发行链路打通
+
+- [Fuwu v0.3.2](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.2) 已由正式 CD run `50928187854` 发布，Release 目标为组织合并提交 `8d61cc16db20efc361dec0505d700326bb2cad66`。生产升级前在 `/www/wwwroot/fuwu/backups/pre-v032-20261222T000034Z` 创建了受保护备份，保存当前版本目录、SQLite 一致性快照、配置、凭据目录、更新状态和两个 Fuwu Nginx vhost。SQLite 备份摘要为 `7cd7a2d55e0e3d7ebce4e4b92f3c3bb328ed0ce9250220c4a731f1c7bcb777be`。
+- 通过受保护系统更新接口提交任务 `384e451294af717e67d608d121d00401`，`0.3.1 → 0.3.2` 返回 `succeeded`、100%。读回 `/www/wwwroot/fuwu/current -> /www/wwwroot/fuwu/releases/v0.3.2`、`fuwu-server.service active/enabled`、本机 `/healthz` 版本 `0.3.2`、`fuwu-update.json` revision `8d61cc16...`、`_preflight_install` 通过、SQLite `PRAGMA integrity_check=ok`。自动更新备份保持 `0600`。
+- 生产项目 `heyue` 已通过 `POST /api/projects/heyue/repository-migration` 从 `shiyi-log/heyue` 迁移到 `shiyi-work/heyue`。原项目没有发行记录或 stable 指针，因此迁移未覆盖历史对象。生产 GitHub 授权已重新写入并核验 `shiyi-work/heyue` 的读取权限，令牌未进入数据库、日志或台账。
+- 仅定向暂存并发布 GitHub Release `v1.2.14`，Release ID `491166698`、revision `fee80950345fd1d0a145b7ab0c54f34657c5c41b`。发布任务 `c1e6c8f57c9b4e78a6d23f0b4b8a9e17` 为 `published`，对象 digest `b71aa72de79cb52f7ce3aec8bb89f5c510b516d12d328e3cf122d4ce8286afb5`，manifest 摘要 `69a4a5e3ac187c1cdf12b1ecd015647fc92799db54d03dab015fa00e741e93c9`。Docker 包 `541895619` 字节、SHA-256 `242ef5d5d8f44c7d4f367cbc1b5648134d0e016bfa2fc5592dbea7fb907d6854`；Python 包 `2648199` 字节、SHA-256 `238d7b70fe2b5524a31f4902b5a6a71e8bfec37df4ab9d497eadc29fcc259f8c`。对象 HEAD、stable 指针和审计 `validation`/`publish` 事件均已读回。
+- `/www/server/panel/vhost/nginx/fuwu.1213.cc.conf` 中 `/api/downloads/` 与 `/releases/` 的代理已从旧节点 `3.0.199.9` 切到本机 `127.0.0.1:8088`。实际 Nginx 配置测试成功并完成平滑重载，旧主机未修改。
+- `https://fuwu.ylwg.me` 和 `https://fuwu.1213.cc` 的 `/healthz`、`versions.json`、`stable/latest.json`、版本化 `manifest.json`、`SHA256SUMS`、Docker/Python 制品、兼容 `/releases/` manifest 及 Shell/Python Bootstrap 均返回 HTTP `200`。两个域名的制品大小、SHA-256、`X-Fuwu-SHA256`、manifest revision 和 stable 指针均一致。Heyue 测试机及生产 Heyue 业务状态仍按独立范围记录，未因发行链路打通而启动主网业务或执行资金操作。
 
 ## 2026-12-21（UTC）Fuwu 0.3.1 跨版本旧标签页和手工补登记候选
 
@@ -298,17 +307,17 @@
 
 | 项目 | 当前记录 |
 | --- | --- |
-| 源码版本 | 最新正式版与生产均为 `0.1.2 / bcec849`；已通过管理台从 `0.1.1` 实际在线更新并读回成功；台账提交不改写正式标签 |
+| 源码版本 | 最新正式版与生产均为 `0.3.2 / 8d61cc16db20efc361dec0505d700326bb2cad66`；已通过管理台从 `0.3.1` 实际在线更新并读回成功；台账提交不改写正式标签 |
 | 版本格式 | 三段数字，每段一位；`0.0.9` 后进位为 `0.1.0` |
 | 后端 | Python 3.14、uv、轻量 HTTP 服务、Django 适配器 |
 | 前端 | Vben Admin 5.7.0、Vue 3、Ant Design Vue |
 | 前端工具 | Node.js 22.18.0、pnpm 10.33.0 |
 | 业务数据 | 当前使用 SQLite；MySQL/Redis repository adapter 尚未实现 |
 | 对象存储 | 可替换接口；S3 兼容 provider 使用 AWS SigV4 |
-| 发布基线 | `v0.1.1 / ab52d74`、`v0.1.2 / bcec849` 均已完成精确提交 CI/CD、正式 Release 和源码/更新包 SHA256 独立核验；生产首次 bootstrap 到 `0.1.1`、管理台在线升级到 `0.1.2` 已分别验收；真实 SMTP 仍未验收 |
+| 发布基线 | `v0.3.2 / 8d61cc16` 已完成组织 CI/CD、正式 Release、更新包 SHA256 独立核验和生产在线升级；Heyue `v1.2.14 / fee80950345fd1d0a145b7ab0c54f34657c5c41b` 已完成 Fuwu stable 发布和双域名匿名下载验收；真实 SMTP 仍未验收 |
 | 本机部署证据 | `0.0.4` 的 API、前端镜像已无缓存重建；Docker 配置校验通过；完整运行态仍需单独记录 |
-| 云端部署证据 | `/www/wwwroot/fuwu/current` 为 `v0.1.2 / bcec849`，任务 `9861f46ceac387b5a811072562937c51` succeeded/100%；systemd active/enabled，健康版本、前端文件、数据库/自动备份完整性、配置保持与刷新恢复均读回通过；生产故障回滚未注入验收 |
-| 远端引用 | `v0.1.1` 固定 `ab52d74fe79234944136b7d4ef7bdd7f12485c96`；GitHub Latest Release `v0.1.2` 固定 `bcec84936ba147d0ac4ded6ccc1f5d0e98d561b6` |
+| 云端部署证据 | `/www/wwwroot/fuwu/current` 为 `v0.3.2 / 8d61cc16`，任务 `384e451294af717e67d608d121d00401` succeeded/100%；systemd active/enabled，健康版本、SQLite 完整性、更新器预检、自动备份和配置保持均读回通过；生产故障回滚未注入验收 |
+| 远端引用 | Fuwu `v0.3.2` 固定 `8d61cc16db20efc361dec0505d700326bb2cad66`；Heyue stable `v1.2.14` 固定 `fee80950345fd1d0a145b7ab0c54f34657c5c41b` |
 
 ## 里程碑
 
@@ -385,6 +394,7 @@
 
 | 日期 | 范围 | 结果 | 限制 |
 | --- | --- | --- | --- |
+| 2026-12-22 | Fuwu `0.3.2` 生产在线升级、Heyue `v1.2.14` 迁移/发布、Nginx 分流与双域名公网下载 | Fuwu 更新任务 `384e451294af717e67d608d121d00401` succeeded/100%；`/api/runtime-status` healthy；Heyue 项目绑定、GitHub 组织读取授权、stable 指针、对象 HEAD、审计、Docker/Python 完整下载和两个 Bootstrap 在 `fuwu.ylwg.me` 与 `fuwu.1213.cc` 均通过 | 未执行 Heyue 独立全新安装或生产业务启动；未做生产故障注入回滚；SMTP 仍未验收 |
 | 2026-11-23 | Fuwu `0.1.1`、`0.1.2` 正式发布、首次宿主迁移与管理台在线更新 | 两版精确提交 CI/CD 与正式资产摘要独立核验通过；Chrome 实际创建更新任务 `9861f46ceac387b5a811072562937c51`，`0.1.1 → 0.1.2` succeeded/100%，独立 HTTPS API 同结果；current/manifest、systemd、健康版本、HTML/JS、数据库与自动备份完整性、配置保持及刷新后任务恢复均通过 | 首次 bootstrap 经 SSH 完成，后续升级由管理台真实触发；未生产故障注入验收 updater 自动回滚；SMTP 与独立 Heyue 客户端验收范围不变 |
 | 2026-10-23 | Heyue v1.0.2 远端 Fuwu 发布与公开下载 | 远端 Fuwu 从绑定 Release 下载并校验 5 个资产，发布 HTTP 201；稳定发行记录、manifest、`SHA256SUMS` 和不可变对象已写入 S3；线上服务 revision `d64a89b` 在 `127.0.0.1:8088` 提供匿名 `/api/downloads/heyue/1.0.2/...`；外部 HTTPS 对 Docker、前端、安装器、Python 和源码归档均返回 HTTP 200，大小与 SHA256 全部匹配；项目构建说明已改为 Fuwu 地址且不含 GitHub 下载 URL | S3 bucket 原生匿名 GET 仍返回 403，因此公开下载由 Fuwu 代理流式提供；未将管理员账号、PAT、AWS 密钥或其他凭据写入记录；Heyue 客户端实际安装/升级仍需独立验收 |
 | 2026-10-24 | Fuwu `v0.0.7` 远端部署与 Bootstrap 验收 | 远端运行文件 SHA256 与提交 `4844ae4` 一致；进程恢复在 `127.0.0.1:8088`，`/healthz` HTTP 200，`8000` 无监听；匿名 Bootstrap `--help` 真实执行返回 0；近期日志错误模式 0，敏感凭据模式 0 | Heyue `v1.0.5` 尚未冻结；stable/latest 保持 Heyue `v1.0.4` |
@@ -407,6 +417,7 @@
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-22 | 发布 Fuwu `0.3.2` 并通过在线更新到生产；迁移 Heyue 到 `shiyi-work/heyue`，定向发布 `v1.2.14` stable，切换 `fuwu.1213.cc` 下载分流并完成双域名公网验收；独立 Heyue 业务启动仍保持未执行 |
 | 2026-11-23 | 发布 `0.1.1` 在线更新器及 `0.1.2` 配置路径修正；精确提交 CI/CD、正式资产摘要、首次生产 bootstrap 与管理台实际在线更新分别记录，生产已到 `0.1.2`；任务与刷新恢复成功，未生产故障注入验收回滚 |
 | 2026-11-16 | 完成 `0.1.0` 整合、代理修复、业务回归、CI/CD、真实 S3 隔离验证和生产升级；SMTP 未配置保留待验收，正式标签不随台账更新改写 |
 | 2026-10-23 | `0.0.6` 候选：GitHub PAT 授权统一到系统设置全局接口；畸形或旧项目级凭据文件 fail closed；公开 API/部署文档同步更新；本地测试与 Django 检查结果单独记录 |
