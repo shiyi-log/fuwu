@@ -92,7 +92,7 @@ async function save() {
           />
         </Form.Item>
       </div>
-      <p v-if="account" class="text-sm text-gray-500">
+      <p v-if="account" class="fw-muted text-sm">
         AWS 账号 {{ account.accountId }} 的原凭据不会显示。全部留空可继续使用原凭据，重新填写会整组替换。
       </p>
       <Form.Item label="Access Key ID" :required="!account">
@@ -113,7 +113,7 @@ async function save() {
           autocomplete="new-password" :visibility-toggle="false" :maxlength="16384"
         />
       </Form.Item>
-      <p class="mb-0 text-sm text-gray-500">
+      <p class="fw-muted mb-0 text-sm">
         保存时校验 AWS 身份。仅查看实例需要 lightsail:GetInstances 权限。
         <a href="https://github.com/shiyi-log/fuwu/blob/main/docs/AWS_ACCOUNTS.md"
           target="_blank" rel="noopener noreferrer">查看创建和部署所需权限</a>

@@ -22,6 +22,8 @@ const props = withDefaults(defineProps<Props>(), {
   level: 0,
 });
 
+const emit = defineEmits<{ click: [event: Event] }>();
+
 const rootMenu = useMenuContext();
 const { b, e, is } = useNamespace('sub-menu-content');
 const nsMenu = useNamespace('menu');
@@ -74,11 +76,18 @@ const iconArrowStyle = computed(() => {
 </script>
 <template>
   <div
+    role="menuitem"
+    tabindex="0"
+    :aria-expanded="isMenuMore ? undefined : opened"
+    :aria-haspopup="isMenuMore ? undefined : 'menu'"
     :class="[
       b(),
       is('collapse-show-title', getCollapseShowTitle),
       is('more', isMenuMore),
     ]"
+    @click="emit('click', $event)"
+    @keydown.enter.stop.prevent="emit('click', $event)"
+    @keydown.space.stop.prevent="emit('click', $event)"
   >
     <slot></slot>
 

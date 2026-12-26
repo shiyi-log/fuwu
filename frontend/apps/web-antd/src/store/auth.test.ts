@@ -1,3 +1,5 @@
+import type { GenerateMenuAndRoutesOptions } from '@vben/types';
+
 import { useAccessStore, useUserStore } from '@vben/stores';
 import { startProgress, stopProgress } from '@vben/utils';
 
@@ -25,13 +27,24 @@ vi.mock('@vben/preferences', () => ({
   preferences: { app: { defaultHomePath: '/projects' }, transition: { progress: true } },
 }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));
-vi.mock('#/router/routes', () => ({ accessRoutes: [], coreRouteNames: ['Login'] }));
-vi.mock('@vben/access', () => ({
-  generateAccessible: async (_mode: string, { routes }: { routes: { path: string }[] }) => ({
-    accessibleMenus: routes.map(({ path }) => ({ path })),
-    accessibleRoutes: routes,
-  }),
+vi.mock('#/router/routes', () => ({
+  accessRoutes: [{
+    component: {},
+    meta: { icon: 'projects', order: -100, title: '项目列表' },
+    name: 'Projects',
+    path: '/projects',
+  }],
+  coreRouteNames: ['Login'],
 }));
+vi.mock('@vben/access', async () => {
+  const { generateMenus } = await vi.importActual<typeof import('@vben/utils')>('@vben/utils');
+  return {
+    generateAccessible: async (_mode: string, { router, routes }: GenerateMenuAndRoutesOptions) => ({
+      accessibleMenus: generateMenus(routes, router),
+      accessibleRoutes: routes,
+    }),
+  };
+});
 vi.mock('@vben/icons', () => ({ BookOpenText: {}, Inbox: {}, List: {}, Settings: {} }));
 vi.mock('@vben/utils', () => ({ startProgress: vi.fn(), stopProgress: vi.fn() }));
 vi.mock('ant-design-vue', () => ({ notification: { error: vi.fn(), success: vi.fn() } }));
@@ -106,7 +119,8 @@ describe('管理台登录', () => {
     api.listProjectsApi.mockResolvedValueOnce([{ id: 'first', name: '旧项目' }]);
     await auth.authLogin(credentials);
     await router.replace('/projects?tab=active#current');
-    expect(access.getMenuByPath('/projects/first')).toBeDefined();
+    expect(access.getMenuByPath('/projects')).toBeDefined();
+    expect(access.getMenuByPath('/projects/first/documentation')).toBeDefined();
     access.setAccessToken(null);
     access.setLoginExpired(true);
     vi.mocked(notification.success).mockClear();
@@ -121,8 +135,8 @@ describe('管理台登录', () => {
     api.listProjectsApi.mockResolvedValueOnce([{ id: 'second', name: '新项目' }]);
     await auth.authLogin(credentials);
     expect(api.listProjectsApi).toHaveBeenCalledTimes(2);
-    expect(access.getMenuByPath('/projects/first')).toBeUndefined();
-    expect(access.getMenuByPath('/projects/second')).toBeDefined();
+    expect(access.getMenuByPath('/projects/first/documentation')).toBeUndefined();
+    expect(access.getMenuByPath('/projects/second/documentation')).toBeDefined();
     expect(access.isAccessChecked).toBe(true);
     expect(access.loginExpired).toBe(false);
     expect(router.currentRoute.value.fullPath).toBe('/projects?tab=active#current');

@@ -1,0 +1,167 @@
+/* 管理台辅助信息使用 Vben 当前主题的前景色。 */
+.fw-muted {
+  color: hsl(var(--muted-foreground));
+}
+
+.fw-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.fw-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.fw-surface {
+  border: 1px solid hsl(var(--border) / 65%);
+  border-radius: 0.5rem;
+  background: hsl(var(--card));
+  color: hsl(var(--card-foreground));
+}
+
+.fw-code {
+  overflow-wrap: anywhere;
+  color: hsl(var(--muted-foreground));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+}
+
+/* Fuwu uses a quiet operations-console visual language. Keep hierarchy visible
+   with surface, border and spacing rather than decorative gradients. */
+.fw-page,
+.relative.flex.min-h-full.flex-col {
+  min-width: 0;
+}
+.relative.flex.min-h-full.flex-col > .relative.flex.items-end {
+  min-height: 86px;
+  padding-block: 20px;
+  background: hsl(var(--card));
+  border-color: hsl(var(--border) / 80%);
+}
+.relative.flex.min-h-full.flex-col > .relative.flex.items-end > .flex-auto {
+  min-width: 0;
+  max-width: 1120px;
+}
+.relative.flex.min-h-full.flex-col > .h-full.p-4 {
+  width: 100%;
+  max-width: 1184px;
+  margin-inline: auto;
+  padding: 24px clamp(16px, 3vw, 32px) 40px;
+}
+.relative.flex.min-h-full.flex-col h1,
+.relative.flex.min-h-full.flex-col h2,
+.relative.flex.min-h-full.flex-col h3 {
+  letter-spacing: -0.01em;
+}
+.fw-toolbar {
+  min-width: 0;
+}
+.fw-toolbar > * {
+  min-width: 0;
+}
+.fw-stack {
+  min-width: 0;
+  align-items: start;
+}
+.fw-surface,
+.ant-card {
+  box-shadow: 0 1px 2px hsl(var(--foreground) / 0.04);
+}
+.ant-card-head {
+  min-height: 52px;
+  border-bottom-color: hsl(var(--border) / 72%);
+}
+.ant-card-head-title {
+  font-weight: 650;
+}
+.ant-table-wrapper {
+  min-width: 0;
+}
+.ant-table-cell {
+  vertical-align: top;
+}
+.ant-table-thead > tr > th {
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+.ant-btn:focus-visible,
+.ant-input:focus-visible,
+.ant-select-selector:focus-visible,
+.ant-tabs-tab-btn:focus-visible,
+a:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+.fw-muted {
+  color: hsl(var(--muted-foreground));
+}
+.fw-code {
+  color: hsl(var(--muted-foreground));
+}
+
+/* 选中项需要和悬停项分出层次，避免项目分组折叠后无法判断当前范围。 */
+.vben-menu.is-vertical.is-light .vben-menu-item.is-active,
+.vben-menu.is-vertical.is-light .vben-sub-menu.is-active:not(.is-opened) > .vben-sub-menu-content {
+  color: hsl(var(--primary-700));
+  background: hsl(var(--primary) / 12%);
+  box-shadow: inset 3px 0 0 hsl(var(--primary));
+  font-weight: 650;
+}
+.vben-menu.is-vertical.is-dark .vben-menu-item.is-active,
+.vben-menu.is-vertical.is-dark .vben-sub-menu.is-active:not(.is-opened) > .vben-sub-menu-content {
+  color: hsl(var(--primary-foreground));
+  background: hsl(var(--primary) / 28%);
+  box-shadow: inset 3px 0 0 hsl(var(--primary-300));
+  font-weight: 650;
+}
+.vben-menu.is-vertical .vben-menu-item.is-active:hover,
+.vben-menu.is-vertical .vben-sub-menu.is-active:not(.is-opened) > .vben-sub-menu-content:hover {
+  filter: brightness(1.08);
+}
+.vben-menu.is-vertical .vben-menu-item:focus-visible,
+.vben-menu.is-vertical .vben-sub-menu-content:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+.project-nav a {
+  color: hsl(var(--primary-700));
+}
+.dark .project-nav a {
+  color: hsl(var(--primary-300));
+}
+.project-list-card a {
+  color: hsl(var(--primary-700));
+}
+.dark .project-list-card a {
+  color: hsl(var(--primary-300));
+}
+.project-list-card .ant-tag-green {
+  color: hsl(var(--foreground));
+}
+.ant-form-item-extra {
+  color: hsl(var(--foreground) / 76%) !important;
+}
+@media (max-width: 640px) {
+  .relative.flex.min-h-full.flex-col > .relative.flex.items-end {
+    min-height: 72px;
+    padding-block: 16px;
+  }
+  .relative.flex.min-h-full.flex-col > .h-full.p-4 {
+    padding: 16px 12px 28px;
+  }
+  .ant-card-head {
+    padding-inline: 16px;
+  }
+  .ant-card-body {
+    padding: 16px;
+  }
+}

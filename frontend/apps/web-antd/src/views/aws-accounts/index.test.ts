@@ -126,6 +126,17 @@ beforeEach(() => {
 afterEach(() => app.unmount());
 
 describe('AWS 账号管理', () => {
+  it('将身份、实例前置条件和计费边界分开呈现', async () => {
+    await mount([]);
+    expect(host.textContent).toContain('身份与区域');
+    expect(host.querySelector('[title="已登记的 AWS 身份"]')).not.toBeNull();
+    expect(host.textContent).toContain('计费边界');
+    expect(host.textContent).toContain('三项权限');
+    expect(host.textContent).toContain('还没有添加 AWS 账号');
+    expect(api.getLightsailInstancesApi).not.toHaveBeenCalled();
+    expect(api.createLightsailServerApi).not.toHaveBeenCalled();
+  });
+
   it('没有全局权限时不请求数据，撤销权限后清空界面', async () => {
     allowed.value = false;
     await mount();
@@ -175,6 +186,8 @@ describe('AWS 账号管理', () => {
     api.verifyAwsAccountApi.mockRejectedValue({ serverCode: 'aws_credentials_expired' });
     await click('验证身份');
     expect(host.textContent).toContain('已过期');
+    expect(host.textContent).toContain('上次验证通过');
+    expect(host.textContent).not.toContain('已验证');
     expect(host.textContent).toContain(first.arn);
     await click('编辑');
     await fill('Session Token', 'cancelled-test');
@@ -253,6 +266,7 @@ describe('从 Lightsail 导入部署目标', () => {
       { ...instance, name: 'web-04', publicIpAddress: '' },
       { ...instance, name: 'web-05', instanceRef: 'invalid' },
     ]);
+    expect(host.textContent).toContain('当前仅可查看 AWS 云实例');
     expect(host.textContent).not.toContain('导入部署目标');
     expect(host.textContent).not.toContain('创建服务器');
     canRead.value = false;

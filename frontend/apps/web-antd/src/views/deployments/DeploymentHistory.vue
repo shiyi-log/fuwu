@@ -33,7 +33,7 @@ function formatDate(value: string) {
 <template>
   <Card title="部署记录">
     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <span class="text-sm text-gray-500">当前项目所有渠道最近 50 条记录</span>
+      <span class="text-sm fw-muted">当前项目所有渠道最近 50 条记录</span>
       <Button :loading="loading" @click="emit('refresh')">刷新记录</Button>
     </div>
     <Alert
@@ -43,7 +43,7 @@ function formatDate(value: string) {
       message="部署记录加载失败，已暂停轮询。后台任务可能仍在执行，请刷新记录确认结果。"
       show-icon
     />
-    <div v-if="!jobs.length && !loading && !failed" class="py-8 text-center text-gray-500">
+    <div v-if="!jobs.length && !loading && !failed" class="py-8 text-center fw-muted">
       暂无部署记录
     </div>
     <Table
@@ -59,7 +59,7 @@ function formatDate(value: string) {
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'target'">
           <div class="break-all font-medium">{{ record.targetName }}</div>
-          <div class="break-all font-mono text-xs text-gray-500">{{ record.targetId }}</div>
+          <div class="break-all font-mono text-xs fw-muted">{{ record.targetId }}</div>
         </template>
         <template v-else-if="column.key === 'release'">
           <Tag :color="record.channel === 'stable' ? 'blue' : 'gold'">{{ record.channel }}</Tag>
@@ -67,14 +67,14 @@ function formatDate(value: string) {
         </template>
         <template v-else-if="column.key === 'artifact'">
           <div class="break-all">{{ record.artifact }}</div>
-          <span :title="record.sha256" class="font-mono text-xs text-gray-500">
+          <span :title="record.sha256" class="font-mono text-xs fw-muted">
             SHA256 {{ record.sha256?.slice(0, 12) }}…
           </span>
         </template>
         <template v-else-if="column.key === 'progress'">
           <Tag :color="statusOf(record.status).color">{{ statusOf(record.status).label }}</Tag>
           <Progress :percent="record.progress" size="small" :status="statusOf(record.status).progress" />
-          <span :title="record.jobId" class="font-mono text-xs text-gray-500">
+          <span :title="record.jobId" class="font-mono text-xs fw-muted">
             任务 {{ record.jobId.slice(0, 8) }}…
           </span>
         </template>
@@ -83,7 +83,7 @@ function formatDate(value: string) {
           <div v-if="record.errorCode" class="break-all font-mono text-xs text-red-500">
             {{ record.errorCode }}
           </div>
-          <div v-if="record.status === 'failed'" class="mt-1 text-xs text-gray-500">
+          <div v-if="record.status === 'failed'" class="mt-1 text-xs fw-muted">
             请先核实目标服务器上的版本和服务状态，再决定是否重试。
           </div>
         </template>
@@ -92,7 +92,7 @@ function formatDate(value: string) {
         </div>
         <template v-else-if="column.key === 'time'">
           <div class="text-xs">提交 {{ formatDate(record.createdAt) }}</div>
-          <div class="mt-1 text-xs text-gray-500">更新 {{ formatDate(record.updatedAt) }}</div>
+          <div class="mt-1 text-xs fw-muted">更新 {{ formatDate(record.updatedAt) }}</div>
         </template>
       </template>
     </Table>

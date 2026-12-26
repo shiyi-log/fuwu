@@ -129,7 +129,7 @@ async function submit() {
   >
     <div class="mb-4 rounded-md bg-muted px-4 py-3">
       <div class="break-all font-medium">{{ instance.name }} · {{ instance.publicIpAddress }}</div>
-      <div class="mt-1 break-all text-sm text-gray-500">{{ account.name }} · {{ account.accountId }} · {{ region }}</div>
+      <div class="fw-muted mt-1 break-all text-sm">{{ account.name }} · {{ account.accountId }} · {{ region }}</div>
     </div>
     <div v-if="managed" class="mb-3 break-all">
       <div class="mb-1 font-medium">项目 {{ project }} · 发行渠道 {{ channel }}</div>
@@ -173,7 +173,7 @@ async function submit() {
       type="warning" show-icon
       message="当前项目和渠道没有可用的 SSH 配置。请联系管理员在 Fuwu 服务端配置后刷新。"
     />
-    <p class="mb-0 mt-3 text-sm text-gray-500">
+    <p class="fw-muted mb-0 mt-3 text-sm">
       导入时验证 SSH 登录并登记目标。下一步选择版本和制品，确认后才会部署。
       <a v-if="!managed" href="https://github.com/shiyi-log/fuwu/blob/main/docs/SSH_DEPLOYMENT.md"
         target="_blank" rel="noopener noreferrer">SSH 配置指南</a>

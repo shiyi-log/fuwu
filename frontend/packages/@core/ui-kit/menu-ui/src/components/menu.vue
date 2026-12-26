@@ -41,6 +41,7 @@ defineOptions({ name: 'Menu' });
 
 const props = withDefaults(defineProps<Props>(), {
   accordion: true,
+  autoExpandActive: true,
   collapse: false,
   mode: 'vertical',
   rounded: true,
@@ -224,6 +225,9 @@ useMenuScroll(activePath, {
 
 // 默认展开菜单
 function initMenu() {
+  if (!props.autoExpandActive) {
+    return;
+  }
   const parentPaths = getActivePaths();
 
   // 展开该菜单项的路径上所有子菜单
@@ -280,7 +284,7 @@ function close(path: string) {
  */
 function closeMenu(path: string, parentPaths: string[]) {
   if (props.accordion) {
-    openedMenus.value = subMenus.value[path]?.parentPaths ?? [];
+    openedMenus.value = [...(subMenus.value[path]?.parentPaths ?? [])];
   }
 
   close(path);

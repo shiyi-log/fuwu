@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{
+  close: [string, string[]];
   open: [string, string[]];
   select: [string, string?];
 }>();
@@ -26,20 +27,27 @@ function handleMenuSelect(key: string) {
 function handleMenuOpen(key: string, path: string[]) {
   emit('open', key, path);
 }
+
+function handleMenuClose(key: string, path: string[]) {
+  emit('close', key, path);
+}
 </script>
 
 <template>
   <Menu
     :accordion="accordion"
+    :auto-expand-active="autoExpandActive"
     :collapse="collapse"
     :collapse-show-title="collapseShowTitle"
     :default-active="defaultActive"
+    :default-openeds="defaultOpeneds"
     :menus="menus"
     :mode="mode"
     :rounded="rounded"
     scroll-to-active
     :theme="theme"
     @open="handleMenuOpen"
+    @close="handleMenuClose"
     @select="handleMenuSelect"
   />
 </template>

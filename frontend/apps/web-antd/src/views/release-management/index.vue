@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { Ref } from 'vue';
-
 import type {
   ReleaseAuditRecord,
   ReleaseChannel,
@@ -8,11 +6,10 @@ import type {
   ReleaseStorageStatus,
 } from '#/api/release';
 
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { useAccess } from '@vben/access';
-import { Page } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
 
 import {
@@ -42,6 +39,9 @@ import {
 } from '#/api';
 
 import { isReleaseConflictError, type SafeRequestError } from '#/api/request-errors';
+import ProjectPage from '#/views/projects/ProjectPage.vue';
+
+import ReleaseJobs from './ReleaseJobs.vue';
 import { isStageOutcomeUncertain } from './stage-errors';
 import { useReleaseSync } from './use-release-sync';
 
@@ -52,13 +52,12 @@ const userId = computed(() => userStore.userInfo?.userId);
 const versionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
 const stagingRefPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-const loading = ref(false);
-const releaseLoading = ref(false);
-const objectHeadLoading = ref(false);
-const auditLoading = ref(false);
-const storageLoading = ref(false);
+const panelLabels = { release: '版本清单', storage: '存储状态', audit: '审计记录', head: '对象 HEAD' };
+type Panel = keyof typeof panelLabels;
+const pending = reactive({ release: false, storage: false, audit: false, head: false });
+const panelErrors = reactive({ release: '', storage: '', audit: '', head: '' });
+const loading = computed(() => pending.release || pending.storage || pending.audit);
 const submitting = ref(false);
-const errorMessage = ref('');
 const releases = ref<ReleaseRecord[]>([]);
 const audits = ref<ReleaseAuditRecord[]>([]);
 const storage = ref<ReleaseStorageStatus>({});
@@ -70,7 +69,6 @@ const stageRemotePending = ref(false);
 const latestReleasePending = ref(false);
 const stageContextRevision = ref(0);
 const rollbackOpen = ref(false);
-const selectedRelease = ref<ReleaseRecord>();
 
 const publishModel = reactive({
   project: '',
@@ -113,15 +111,7 @@ const {
   latestCheckedAt, latestRelease, latestSyncError, latestSyncPending, latestSyncState,
   refreshLatestRelease, resumePending, syncProgress, syncProgressLabel,
 } = useReleaseSync(releaseScope, loadData);
-
-const jobLabels = { validation: '校验', publish: '发布', rollback: '回滚' };
-const jobs = computed(() =>
-  Object.entries(jobLabels).map(([operation, title]) => ({
-    operation,
-    title,
-    job: storage.value.jobs?.[operation as keyof typeof jobLabels],
-  })),
-);
+const syncTarget = shallowRef<typeof releaseScope.value>();
 
 const projectLabel = (project?: string) => {
   return project === selectedProject.value ? String(route.meta.projectName || project) : project || '—';
@@ -181,8 +171,13 @@ const filteredReleases = computed(() =>
     return projectMatches && channelMatches;
   }),
 );
+const releasesLoaded = computed(() => Boolean(releaseScope.value) && !pending.release && !panelErrors.release);
+const releaseCount = computed(() => {
+  if (!pending.storage && !panelErrors.storage && storage.value.releases !== undefined) return storage.value.releases;
+  return releasesLoaded.value ? filteredReleases.value.length : '—';
+});
 const currentChannelLatest = computed(() =>
-  filteredReleases.value.find((item) => item.latest),
+  releasesLoaded.value ? filteredReleases.value.find((item) => item.latest) : undefined,
 );
 function compareVersions(left: string, right: string) {
   const leftParts = left.split('.');
@@ -209,6 +204,9 @@ const latestSyncMessage = computed(() => {
     return `Fuwu 已包含 GitHub 最新正式版 ${latestRelease.value.tag}`;
   }
   if (latestSyncState.value === 'read_only') {
+    if (!releasesLoaded.value) {
+      return `GitHub 最新正式版 ${latestRelease.value.tag} 已读取，暂时无法与当前渠道比较`;
+    }
     const current = currentChannelLatest.value;
     if (!current) return `GitHub 最新正式版 ${latestRelease.value.tag} 尚未发布到 ${selectedChannel.value}`;
     const comparison = compareVersions(latestRelease.value.version, current.version);
@@ -226,34 +224,47 @@ const latestSyncColor = computed(() => {
   if (latestSyncState.value === 'published' || latestSyncState.value === 'already_published') return 'green';
   if (latestSyncState.value === 'current_newer') return 'orange';
   if (latestSyncState.value === 'read_only' && latestRelease.value) {
+    if (!releasesLoaded.value) return 'blue';
     const current = currentChannelLatest.value;
-    return current && compareVersions(latestRelease.value.version, current.version) <= 0 ? 'green' : 'orange';
+    if (!current) return 'orange';
+    const comparison = compareVersions(latestRelease.value.version, current.version);
+    return comparison === 0 && latestRelease.value.revision === current.revision ? 'green' : 'orange';
   }
   return 'blue';
 });
+const syncLabels = {
+  loading: '检查中',
+  error: '检查失败',
+  published: '已发布',
+  already_published: '已同步',
+  current_newer: '跳过降级',
+  read_only: '已读取',
+  idle: '未检查',
+};
 const channelOptions = ['stable', 'beta'];
 
 const releaseColumns = [
+  { title: '版本', dataIndex: 'version', key: 'version', width: 150 },
+  { title: '渠道', dataIndex: 'channel', key: 'channel', width: 90 },
+  { title: '状态', dataIndex: 'status', key: 'status', width: 110 },
+  { title: '操作', key: 'actions', width: 220 },
   { title: '项目', dataIndex: 'project', key: 'project' },
-  { title: '频道', dataIndex: 'channel', key: 'channel' },
-  { title: '版本', dataIndex: 'version', key: 'version' },
   { title: 'Revision', dataIndex: 'revision', key: 'revision' },
   { title: 'Digest', dataIndex: 'digest', key: 'digest' },
   { title: '大小', dataIndex: 'size', key: 'size' },
   { title: '对象 HEAD', dataIndex: 'head_status', key: 'head_status' },
   { title: '发布时间', dataIndex: 'published_at', key: 'published_at' },
-  { title: '操作', key: 'actions' },
 ];
 const auditColumns = [
   { title: '时间', dataIndex: 'created_at', key: 'created_at' },
-  { title: 'Actor', dataIndex: 'actor', key: 'actor' },
+  { title: '执行人', dataIndex: 'actor', key: 'actor' },
   { title: '操作', dataIndex: 'action', key: 'action' },
-  { title: '项目 / 频道', dataIndex: 'project', key: 'project' },
+  { title: '项目 / 渠道', dataIndex: 'project', key: 'project' },
   { title: '版本', dataIndex: 'version', key: 'version' },
   { title: '状态', dataIndex: 'status', key: 'status' },
   { title: '任务进度', dataIndex: 'progress', key: 'progress' },
-  { title: 'Before', dataIndex: 'before', key: 'before' },
-  { title: 'After', dataIndex: 'after', key: 'after' },
+  { title: '操作前', dataIndex: 'before', key: 'before' },
+  { title: '操作后', dataIndex: 'after', key: 'after' },
 ];
 
 let loadRevision = 0;
@@ -277,52 +288,44 @@ async function loadData() {
   const revision = ++loadRevision;
   const project = selectedProject.value;
   const channel = selectedChannel.value;
-  errorMessage.value = '';
-  objectHeadLoading.value = false;
-  loading.value = Boolean(releaseScope.value);
-  releaseLoading.value = loading.value;
-  storageLoading.value = loading.value;
-  auditLoading.value = loading.value;
+  pending.head = false;
+  panelErrors.head = '';
   if (!releaseScope.value) return;
 
-  async function loadPanel<T>(request: Promise<T>, label: string, pending: Ref<boolean>, update: (value: T) => void) {
+  async function loadPanel<T>(key: Panel, request: Promise<T>, update: (value: T) => void) {
+    pending[key] = true;
+    panelErrors[key] = '';
     try {
       const value = await request;
       if (revision === loadRevision) update(value);
     } catch (error) {
-      if (revision === loadRevision) {
-        errorMessage.value = [errorMessage.value, describeLoadFailure(label, error)].filter(Boolean).join('；');
-      }
+      if (revision === loadRevision) panelErrors[key] = describeLoadFailure(panelLabels[key], error);
     } finally {
-      if (revision === loadRevision) pending.value = false;
+      if (revision === loadRevision) pending[key] = false;
     }
   }
 
-  try {
-    await Promise.all([
-      loadPanel(getReleaseListApi(project, channel, false), '版本清单', releaseLoading, (items) => {
-        releases.value = items;
-        if (items.some((item) => item.id && !item.head_status)) {
-          objectHeadLoading.value = true;
-          void loadPanel(getReleaseListApi(project, channel), '对象 HEAD', objectHeadLoading, (checked) => {
-            const statuses = new Map(checked.map(({ id, head_status }) => [id, head_status]));
-            releases.value = releases.value.map((item) => ({
-              ...item,
-              head_status: statuses.get(item.id) ?? item.head_status,
-            }));
-          });
-        }
-      }),
-      loadPanel(getReleaseStorageStatusApi(project, channel), '存储状态', storageLoading, (result) => {
-        storage.value = result || {};
-      }),
-      loadPanel(getReleaseAuditApi(project, channel), '审计记录', auditLoading, (items) => {
-        audits.value = items;
-      }),
-    ]);
-  } finally {
-    if (revision === loadRevision) loading.value = false;
-  }
+  // 先显示发行元数据，再补充对象校验。存储、清单和审计可以独立成功或失败。
+  await Promise.all([
+    loadPanel('release', getReleaseListApi(project, channel, false), (items) => {
+      releases.value = items;
+      if (items.some((item) => item.id && !item.head_status)) {
+        void loadPanel('head', getReleaseListApi(project, channel), (checked) => {
+          const statuses = new Map(checked.map(({ id, head_status }) => [id, head_status]));
+          releases.value = releases.value.map((item) => ({
+            ...item,
+            head_status: statuses.get(item.id) ?? item.head_status,
+          }));
+        });
+      }
+    }),
+    loadPanel('storage', getReleaseStorageStatusApi(project, channel), (result) => {
+      storage.value = result || {};
+    }),
+    loadPanel('audit', getReleaseAuditApi(project, channel), (items) => {
+      audits.value = items;
+    }),
+  ]);
 }
 
 function showPublishModal() {
@@ -382,6 +385,21 @@ async function discoverLatestRelease() {
 function refreshPage() {
   void loadData();
   void refreshLatestRelease('read');
+}
+function requestLatestRefresh() {
+  if (!releaseScope.value || latestSyncPending.value) return;
+  if (releaseScope.value.canPublish && !resumePending.value) {
+    syncTarget.value = releaseScope.value;
+  } else {
+    void refreshLatestRelease('read');
+  }
+}
+function confirmLatestSync() {
+  // 只允许提交打开确认框时的账号、项目、渠道和权限上下文。
+  const target = syncTarget.value;
+  syncTarget.value = undefined;
+  if (!target?.canPublish || target !== releaseScope.value || resumePending.value || latestSyncPending.value) return;
+  void refreshLatestRelease('sync');
 }
 function resetStagingState() {
   remoteOpen.value = false;
@@ -469,7 +487,6 @@ async function submitRemote() {
   }
 }
 function showRollbackModal(record: ReleaseRecord) {
-  selectedRelease.value = record;
   rollbackModel.project = releaseProject(record) || '';
   rollbackModel.channel = record.channel;
   rollbackModel.version = record.version;
@@ -525,7 +542,8 @@ async function submitPublish() {
   }
 }
 async function submitRollback() {
-  if (submitting.value || !canRollback.value || !releaseScope.value) return;
+  if (submitting.value || !rollbackOpen.value || !canRollback.value || !releaseScope.value) return;
+  if (rollbackModel.project !== selectedProject.value || rollbackModel.channel !== selectedChannel.value) return;
   const operationRevision = stageContextRevision.value;
   if (rollbackModel.confirmation !== 'ROLLBACK' || !rollbackModel.reason) {
     message.warning('请输入 ROLLBACK，并填写回滚原因。');
@@ -567,14 +585,23 @@ watch([userId, canReadLatest], async ([account, allowed], _, onCleanup) => {
   }
 }, { immediate: true, flush: 'sync' });
 
+watch(canRollback, (allowed) => {
+  if (!allowed) rollbackOpen.value = false;
+});
+
 watch(releaseScope, () => {
   stageContextRevision.value += 1;
   publishOpen.value = false;
   rollbackOpen.value = false;
+  syncTarget.value = undefined;
   resetStagingState();
   releases.value = [];
   audits.value = [];
   storage.value = {};
+  for (const key of Object.keys(panelLabels) as Panel[]) {
+    pending[key] = false;
+    panelErrors[key] = '';
+  }
   void loadData();
 }, { immediate: true });
 
@@ -585,76 +612,71 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <Page description="查看当前项目 stable / beta 版本、对象校验与发行审计" :title="`${projectLabel(selectedProject)} · 发行版本`">
-    <Alert
-      v-if="errorMessage"
-      :message="errorMessage"
-      class="mb-4"
-      closable
-      show-icon
-      type="error"
-      @close="errorMessage = ''"
-    />
-
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <ProjectPage title="发行版本" description="切换渠道或刷新只读取版本、任务和审计信息。">
+    <div class="fw-toolbar mb-4">
       <Space wrap>
-        <Select v-model:value="selectedChannel" :disabled="!releaseScope" style="width: 130px">
+        <span>发行渠道</span>
+        <Select v-model:value="selectedChannel" aria-label="发行渠道" :disabled="!releaseScope" style="width: 130px">
           <Select.Option v-for="channel in channelOptions" :key="channel" :value="channel">{{ channel }}</Select.Option>
         </Select>
         <Button :disabled="!releaseScope" :loading="loading || latestSyncPending" @click="refreshPage">刷新</Button>
       </Space>
-      <Space v-if="releaseScope?.canPublish"><Button @click="showRemoteModal">按 Tag 获取 Release</Button><Button type="primary" @click="showPublishModal">发布版本</Button></Space>
+      <Space v-if="releaseScope?.canPublish" wrap>
+        <Button @click="showRemoteModal">按 Tag 获取 Release</Button>
+        <Button type="primary" @click="showPublishModal">发布版本</Button>
+      </Space>
     </div>
 
-    <div>
-      <div class="grid grid-cols-1 gap-4 xl:grid-cols-4">
-        <Card :loading="storageLoading" title="对象存储状态"><Tag :color="reachabilityColor">{{ reachabilityLabel }}</Tag><div class="mt-3 text-sm text-gray-500">{{ storage.provider || '—' }} / {{ storage.prefix || 'releases' }}</div><div class="mt-1 text-xs text-gray-400">{{ storage.bucket || 'Bucket 未返回' }} · {{ storage.region || '区域未返回' }}</div><div class="mt-1 text-xs text-gray-400">连通性检查：{{ formatDate(connectivityCheckedAt) }}</div></Card>
-        <Card title="当前项目"><div class="text-xl font-semibold">{{ projectLabel(selectedProject) }}</div><div class="text-xs text-gray-400">{{ selectedProject }} / {{ selectedChannel }}</div></Card>
-        <Card title="版本数"><div class="text-3xl font-semibold">{{ storage.releases ?? (releaseLoading ? '—' : releases.length) }}</div><div class="text-xs text-gray-400">immutable 记录</div></Card>
-        <Card title="审计记录"><div class="text-3xl font-semibold">{{ auditLoading ? '—' : audits.length }}</div><div class="text-xs text-gray-400">发布、校验与回滚</div></Card>
-      </div>
-
-      <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <Card v-for="item in jobs" :key="item.operation" :loading="storageLoading" :title="`${item.title}任务`">
-          <Tag :color="statusColor(item.job?.status)">{{ item.job?.status || '尚无任务' }}</Tag>
-          <Progress v-if="item.job" class="mt-3" :percent="progressPercent(item.job.progress)" :status="item.job.status === 'failed' ? 'exception' : 'normal'" />
-          <div class="mt-2 break-all font-mono text-xs text-gray-500">{{ item.job?.requestId || '—' }}</div>
-          <div class="mt-1 text-xs text-gray-400">{{ formatDate(item.job?.updatedAt) }}</div>
-        </Card>
-      </div>
-
-      <Card class="mt-4" title="GitHub 最新正式版">
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <div class="min-w-0">
+    <div class="fw-stack">
+      <Alert v-if="!canReadLatest" show-icon type="warning" message="当前账号没有读取发行版本的权限。" />
+      <Card size="small">
+        <div class="fw-toolbar">
+          <div class="min-w-0" role="status">
             <div class="flex flex-wrap items-center gap-2">
-              <Tag :color="latestSyncColor">{{ latestSyncState === 'loading' ? '检查中' : latestSyncState === 'error' ? '检查失败' : latestSyncState === 'published' ? '已发布' : latestSyncState === 'already_published' ? '已同步' : latestSyncState === 'current_newer' ? '跳过降级' : latestSyncState === 'read_only' ? '已读取' : '未检查' }}</Tag>
-              <span class="font-semibold">{{ latestRelease?.tag || '—' }}</span>
-              <span v-if="latestRelease" class="text-sm text-gray-500">版本 {{ latestRelease.version }}</span>
+              <strong>GitHub 最新正式版</strong>
+              <span>{{ latestRelease?.tag || '—' }}</span>
+              <Tag :color="latestSyncColor">{{ syncLabels[latestSyncState] }}</Tag>
+              <span v-if="latestRelease" class="fw-muted text-sm">版本 {{ latestRelease.version }}</span>
             </div>
-            <div class="mt-2 break-all text-sm text-gray-500">{{ latestSyncMessage }}</div>
+            <div class="mt-2 break-all text-sm">{{ latestSyncMessage }}</div>
             <Progress v-if="syncProgress !== undefined" :percent="progressPercent(syncProgress)" size="small" />
-            <div v-if="latestRelease" class="mt-1 break-all text-xs text-gray-400">{{ latestRelease.repository }} · {{ latestRelease.revision.slice(0, 12) }} · GitHub 发布时间 {{ formatDate(latestRelease.publishedAt) }}</div>
-            <div class="mt-1 text-xs text-gray-400">最近检查：{{ formatDate(latestCheckedAt) }}</div>
+            <div class="fw-muted mt-1 break-all text-xs">
+              <template v-if="latestRelease">{{ latestRelease.repository }} · {{ latestRelease.revision.slice(0, 12) }} · 发布于 {{ formatDate(latestRelease.publishedAt) }} · </template>
+              最近检查 {{ formatDate(latestCheckedAt) }}
+            </div>
           </div>
-          <Button :loading="latestSyncPending" :disabled="!releaseScope" @click="refreshLatestRelease(canPublish && !resumePending ? 'sync' : 'read')">
-            {{ resumePending ? '重新查询任务' : canPublish ? '立即检查并同步' : '重新读取' }}
-          </Button>
+          <div>
+            <Button :loading="latestSyncPending" :disabled="!releaseScope" @click="requestLatestRefresh">
+              {{ resumePending ? '重新查询任务' : canPublish ? '立即检查并同步' : '重新读取' }}
+            </Button>
+            <div v-if="releaseScope?.canPublish && !resumePending && !latestSyncPending" class="fw-muted mt-1 text-xs">
+              确认后可能发布到 {{ selectedChannel }}
+            </div>
+          </div>
         </div>
       </Card>
 
-      <Card class="mt-4" title="版本清单">
-        <Table :columns="releaseColumns" :data-source="filteredReleases" :loading="releaseLoading" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
+      <Card v-if="releaseScope" title="版本清单">
+        <div class="fw-toolbar mb-3 text-sm">
+          <span>发行记录 {{ releaseCount }} 条</span>
+          <span v-if="canDeploy" class="fw-muted">已发布版本可带入服务器部署页，需另行选择目标并确认。</span>
+        </div>
+        <Alert v-if="panelErrors.head" show-icon type="warning" :message="panelErrors.head" class="mb-3" />
+        <Alert v-if="panelErrors.release" show-icon type="error" :message="panelErrors.release" />
+        <div v-else-if="releasesLoaded && !filteredReleases.length" class="fw-muted py-8 text-center" role="status">当前项目的 {{ selectedChannel }} 渠道没有发行记录。</div>
+        <Table v-else :columns="releaseColumns" :data-source="filteredReleases" :loading="pending.release" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1300 }" size="small">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'project'">{{ projectLabel(releaseProject(asRelease(record))) }}</template>
             <template v-else-if="column.key === 'channel'"><Tag :color="record.channel === 'stable' ? 'blue' : 'gold'">{{ record.channel }}</Tag></template>
             <template v-else-if="column.key === 'version'"><span class="font-semibold">{{ record.version }}</span><Tag v-if="record.latest" color="green" class="ml-1">latest</Tag></template>
+            <template v-else-if="column.key === 'status'"><Tag :color="statusColor(record.status)">{{ record.status === 'published' ? '已发布' : record.status || '—' }}</Tag></template>
             <template v-else-if="column.key === 'revision'"><span :title="record.revision" class="font-mono text-xs">{{ record.revision?.slice(0, 12) || '—' }}</span></template>
             <template v-else-if="column.key === 'digest'"><span :title="releaseDigest(asRelease(record))" class="font-mono text-xs">{{ releaseDigest(asRelease(record)).slice(0, 16) }}</span></template>
             <template v-else-if="column.key === 'size'"><div v-for="artifact in asRelease(record).artifacts" :key="artifact.key" class="text-xs">{{ artifact.name }}：{{ formatBytes(artifact.size) }}</div><span v-if="!asRelease(record).artifacts?.length">{{ formatBytes(record.size) }}</span></template>
-            <template v-else-if="column.key === 'head_status'"><Tag :color="statusColor(record.head_status)">{{ record.head_status || (objectHeadLoading ? '检查中' : '未检查') }}</Tag></template>
+            <template v-else-if="column.key === 'head_status'"><Tag :color="statusColor(record.head_status)">{{ record.head_status || (pending.head ? '检查中' : '未检查') }}</Tag></template>
             <template v-else-if="column.key === 'published_at'">{{ formatDate(record.published_at) }}</template>
             <template v-else-if="column.key === 'actions'">
-              <Space>
+              <Space wrap>
                 <RouterLink
                   v-if="canDeploy && record.status === 'published'"
                   :to="{ name: 'Deployments', query: { project: selectedProject, channel: record.channel, version: record.version } }"
@@ -666,27 +688,46 @@ onScopeDispose(() => {
         </Table>
       </Card>
 
-      <Card class="mt-4" title="发布 / 校验 / 回滚审计">
-        <Table :columns="auditColumns" :data-source="audits" :loading="auditLoading" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'created_at'">{{ formatDate(record.created_at) }}</template>
-            <template v-else-if="column.key === 'project'">{{ projectLabel(record.project || record.project_id) }} / {{ record.channel || '—' }}</template>
-            <template v-else-if="column.key === 'action'">{{ record.action || record.operation || '—' }}</template>
-            <template v-else-if="column.key === 'status'"><Tag :color="statusColor(record.status)">{{ record.status || '—' }}</Tag></template>
-            <template v-else-if="column.key === 'progress'"><Progress v-if="typeof record.progress === 'number'" :percent="progressPercent(record.progress)" size="small" :status="record.status === 'failed' ? 'exception' : 'normal'" /><span v-else>—</span></template>
-            <template v-else-if="column.key === 'before' || column.key === 'after'"><span class="font-mono text-xs">{{ auditField(record, column.key) }}</span></template>
-            <template v-else>{{ auditField(record, column.dataIndex) }}</template>
-          </template>
-        </Table>
+      <Card v-if="releaseScope" :loading="pending.storage" title="最近的发行任务与对象存储">
+        <Alert v-if="panelErrors.storage" show-icon type="error" :message="panelErrors.storage" />
+        <template v-else-if="!pending.storage">
+          <ReleaseJobs :jobs="storage.jobs" />
+          <div class="storage-summary fw-muted text-sm">
+            <strong>对象存储</strong>
+            <Tag :color="reachabilityColor">{{ reachabilityLabel }}</Tag>
+            <span>{{ storage.provider || '—' }} / {{ storage.prefix || '—' }}</span>
+            <span>{{ storage.bucket || 'Bucket 未返回' }} · {{ storage.region || '区域未返回' }}</span>
+            <span>连通性检查 {{ formatDate(connectivityCheckedAt) }}</span>
+          </div>
+        </template>
+      </Card>
+
+      <Card v-if="releaseScope" title="发布 / 校验 / 回滚审计">
+        <Alert v-if="panelErrors.audit" show-icon type="error" :message="panelErrors.audit" />
+        <div v-else-if="!pending.audit && !audits.length" class="fw-muted py-8 text-center" role="status">当前项目的 {{ selectedChannel }} 渠道没有发行审计记录。</div>
+        <template v-else>
+          <div v-if="!pending.audit" class="fw-muted mb-3 text-sm">本次读取 {{ audits.length }} 条审计记录</div>
+          <Table :columns="auditColumns" :data-source="audits" :loading="pending.audit" :pagination="{ pageSize: 10 }" row-key="id" :scroll="{ x: 1100 }" size="small">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'created_at'">{{ formatDate(record.created_at) }}</template>
+              <template v-else-if="column.key === 'project'">{{ projectLabel(record.project || record.project_id) }} / {{ record.channel || '—' }}</template>
+              <template v-else-if="column.key === 'action'">{{ record.action || record.operation || '—' }}</template>
+              <template v-else-if="column.key === 'status'"><Tag :color="statusColor(record.status)">{{ record.status || '—' }}</Tag></template>
+              <template v-else-if="column.key === 'progress'"><Progress v-if="typeof record.progress === 'number'" :percent="progressPercent(record.progress)" size="small" :status="record.status === 'failed' ? 'exception' : 'normal'" /><span v-else>—</span></template>
+              <template v-else-if="column.key === 'before' || column.key === 'after'"><span class="font-mono text-xs">{{ auditField(record, column.key) }}</span></template>
+              <template v-else>{{ auditField(record, column.dataIndex) }}</template>
+            </template>
+          </Table>
+        </template>
       </Card>
     </div>
 
-    <Modal v-model:open="publishOpen" :confirm-loading="submitting" ok-text="提交发布任务" title="提交发行发布" @ok="submitPublish">
-      <Alert class="mb-4" message="只允许提交受保护 staging 引用；控制台不会接收任意本地路径或云凭据。" show-icon type="info" />
+    <Modal v-model:open="publishOpen" :confirm-loading="submitting" ok-text="提交发布任务" title="确认发布版本" @ok="submitPublish">
+      <Alert class="mb-4" message="服务端校验通过后将更新所选渠道的 latest 指针。仅填写受保护的 staging 引用，请勿输入本地路径或云凭据。" show-icon type="info" />
       <Alert v-if="stageRemotePending" class="mb-4" message="远端 staging 结果暂时无法确认" description="服务端可能仍在下载和校验资产。请稍后直接提交当前 staging 引用；不要再次发起远端下载，否则会产生 staging 冲突。" show-icon type="warning" />
       <Form layout="vertical">
         <Form.Item label="当前项目" required><Input :value="publishModel.project" disabled /></Form.Item>
-        <Form.Item label="频道"><Select v-model:value="publishModel.channel"><Select.Option value="stable">stable</Select.Option><Select.Option value="beta">beta</Select.Option></Select></Form.Item>
+        <Form.Item label="发行渠道"><Select v-model:value="publishModel.channel"><Select.Option value="stable">stable</Select.Option><Select.Option value="beta">beta</Select.Option></Select></Form.Item>
         <Form.Item label="数字版本" required><Input v-model:value="publishModel.version" pattern="(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)" placeholder="例如 1.0.14" /></Form.Item>
         <Form.Item label="Tag"><Input v-model:value="publishModel.tag" placeholder="可选，默认 v + 数字版本" /></Form.Item>
         <Form.Item label="完整 40 位 Revision" required><Input v-model:value="publishModel.revision" :maxlength="40" placeholder="40 位 commit SHA" /></Form.Item>
@@ -705,13 +746,47 @@ onScopeDispose(() => {
       </Form>
     </Modal>
 
-    <Modal v-model:open="rollbackOpen" :confirm-loading="submitting" ok-text="确认回滚" title="确认回滚 latest 指针" @ok="submitRollback">
-      <Alert class="mb-4" message="回滚只切换 latest 指针，不删除 immutable 历史资产。需要超级管理员权限。" show-icon type="warning" />
-      <p>目标版本：<strong>{{ selectedRelease?.version }}</strong>（{{ selectedRelease?.channel }}）</p>
+    <Modal v-model:open="rollbackOpen" :ok-button-props="{ danger: true }" :confirm-loading="submitting" ok-text="确认回滚" title="确认回滚 latest 指针" @ok="submitRollback">
+      <Alert class="mb-4" message="回滚只切换 latest 指针，历史资产和已部署的服务器保持不变。需要超级管理员权限。" show-icon type="warning" />
+      <p>目标项目 <strong>{{ projectLabel(rollbackModel.project) }}（{{ rollbackModel.project }}）</strong></p>
+      <p>回滚到 <strong>{{ rollbackModel.channel }} / {{ rollbackModel.version }}</strong></p>
       <Form layout="vertical">
         <Form.Item label="二次确认" required><Input v-model:value="rollbackModel.confirmation" placeholder="输入 ROLLBACK" /></Form.Item>
         <Form.Item label="回滚原因" required><Input.TextArea v-model:value="rollbackModel.reason" :rows="3" placeholder="说明回滚原因" /></Form.Item>
       </Form>
     </Modal>
-  </Page>
+
+    <Modal
+      :open="Boolean(syncTarget)"
+      @cancel="syncTarget = undefined"
+      :ok-button-props="{ danger: true }"
+      ok-text="确认检查并同步"
+      title="确认检查并同步发行版本"
+      @ok="confirmLatestSync"
+    >
+      <Alert
+        class="mb-4"
+        message="此操作会提交后台同步任务"
+        description="服务端将重新读取项目绑定的 GitHub 正式 Release，并在校验通过后可能发布到当前项目和渠道，更新 latest 指针。不会执行服务器部署。"
+        show-icon
+        type="warning"
+      />
+      <p>目标项目 <strong>{{ projectLabel(syncTarget?.project) }}（{{ syncTarget?.project }}）</strong></p>
+      <p>发行渠道 <strong>{{ syncTarget?.channel }}</strong></p>
+      <p class="fw-muted text-sm">如果请求超时，请先查看任务状态再决定是否重新查询，避免重复提交。</p>
+    </Modal>
+  </ProjectPage>
 </template>
+
+<style scoped>
+.storage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid hsl(var(--border));
+  overflow-wrap: anywhere;
+}
+</style>

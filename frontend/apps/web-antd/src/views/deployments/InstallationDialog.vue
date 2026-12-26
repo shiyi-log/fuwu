@@ -17,7 +17,12 @@ import { bundleOption, defaultBundle } from '../aws-accounts/lightsail-bundles';
 import { deployableArtifacts, deploymentRequestId, publishedVersions } from './deployment-options';
 
 const props = defineProps<{ project: string; initialChannel: string; initialVersion: string }>();
-const emit = defineEmits<{ close: []; submitted: [job: InstallationJob]; uncertain: [] }>();
+const emit = defineEmits<{
+  close: [];
+  submitting: [request: Promise<InstallationJob>];
+  submitted: [job: InstallationJob];
+  uncertain: [];
+}>();
 const accounts = shallowRef<AwsAccount[]>([]);
 const regions = shallowRef<string[]>([]);
 const accountKey = ref<string>();
@@ -154,7 +159,9 @@ async function confirm() {
   submitting.value = true;
   error.value = '';
   try {
-    const job = await createInstallationApi(pending.value);
+    const request = createInstallationApi(pending.value);
+    emit('submitting', request);
+    const job = await request;
     if (!disposed) emit('submitted', job);
   } catch (cause) {
     if (disposed) return;
@@ -229,7 +236,7 @@ function cancel() {
         <strong>{{ plan.serverName }}</strong>
         <span>{{ account?.name }} · {{ account?.accountId }} · {{ region }}</span>
         <span>{{ channel }} · {{ version }} · {{ file?.name }}</span>
-        <span class="font-mono text-xs text-gray-500">SHA-256 {{ file?.sha256 }}</span>
+        <span class="font-mono text-xs fw-muted">SHA-256 {{ file?.sha256 }}</span>
         <span>安装配置　{{ plan.profileName }}</span>
         <span>健康检查　端口 {{ plan.port }} · {{ plan.healthPath }}</span>
       </div>
