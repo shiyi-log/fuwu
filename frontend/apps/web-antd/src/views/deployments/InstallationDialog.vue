@@ -17,7 +17,12 @@ import { bundleOption, defaultBundle } from '../aws-accounts/lightsail-bundles';
 import { deployableArtifacts, deploymentRequestId, publishedVersions } from './deployment-options';
 
 const props = defineProps<{ project: string; initialChannel: string; initialVersion: string }>();
-const emit = defineEmits<{ close: []; submitted: [job: InstallationJob]; uncertain: [] }>();
+const emit = defineEmits<{
+  close: [];
+  submitting: [request: Promise<InstallationJob>];
+  submitted: [job: InstallationJob];
+  uncertain: [];
+}>();
 const accounts = shallowRef<AwsAccount[]>([]);
 const regions = shallowRef<string[]>([]);
 const accountKey = ref<string>();
@@ -154,7 +159,9 @@ async function confirm() {
   submitting.value = true;
   error.value = '';
   try {
-    const job = await createInstallationApi(pending.value);
+    const request = createInstallationApi(pending.value);
+    emit('submitting', request);
+    const job = await request;
     if (!disposed) emit('submitted', job);
   } catch (cause) {
     if (disposed) return;

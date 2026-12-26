@@ -130,6 +130,24 @@ it('通用配置只提交四个可写字段，保留独立的运行状态入口'
   expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'RuntimeStatus' });
 });
 
+it('同一账号切换分区保留草稿，切换账号重新读取并只提交新账号的配置', async () => {
+  await mount();
+  await fill('服务名称', '未保存的草稿');
+  await click('对象存储');
+  await click('通用配置');
+  expect(input('服务名称').value).toBe('未保存的草稿');
+  const updated = { ...config, appName: '更新后的服务', logRetentionDays: 180 };
+  api.getSystemSettingsApi.mockResolvedValueOnce({
+    ...updated, readOnly: { provider: 'MemoryObjectStore' }, storage: {},
+  });
+  user.userInfo.userId = 'second';
+  await flush();
+  expect(api.getSystemSettingsApi).toHaveBeenCalledTimes(2);
+  expect(input('服务名称').value).toBe(updated.appName);
+  await click('保存通用配置');
+  expect(api.updateSystemSettingsApi).toHaveBeenCalledExactlyOnceWith(updated);
+});
+
 it('读取失败时不显示默认表单，重试后恢复', async () => {
   api.getSystemSettingsApi.mockRejectedValueOnce({ status: 503 });
   await mount();

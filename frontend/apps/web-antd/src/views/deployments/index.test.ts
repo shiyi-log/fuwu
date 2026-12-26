@@ -152,6 +152,7 @@ async function confirm() {
 
 beforeEach(() => {
   push.mockReset();
+  user.userInfo.userId = 'operator';
   vi.useFakeTimers();
   sessionStorage.clear();
   for (const mock of Object.values(api)) mock.mockReset();
@@ -690,6 +691,60 @@ describe('一键安装', () => {
     expect(api.getDeploymentTargetsApi).toHaveBeenCalledTimes(2);
     await flush(4000);
     expect(api.getInstallationsApi).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['已排队', '提交中'])('安装%s时切换项目再返回，继续跟踪原任务且不重复提交', async (phase) => {
+    let finish!: (value: typeof installation) => void;
+    if (phase === '提交中') {
+      api.createInstallationApi.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    }
+    await openPlan();
+    button('确认复用并安装').click();
+    await flush();
+    if (phase === '已排队') expect(host.textContent).toContain('等待安装');
+
+    route.query = { project: 'other' };
+    await flush();
+    expect(api.getInstallationsApi).toHaveBeenLastCalledWith('other');
+    expect(host.textContent).not.toContain(reuse.serverName);
+    const running = { ...installation, status: 'running', progress: 55 };
+    if (phase === '已排队') api.getInstallationsApi.mockResolvedValueOnce([running]);
+    route.query = { project: 'demo' };
+    await flush();
+    if (phase === '提交中') {
+      expect(host.textContent).toContain('当前项目暂无安装记录');
+      api.getInstallationsApi.mockResolvedValueOnce([running]);
+      finish(installation);
+      await flush();
+    }
+    expect(api.getInstallationsApi).toHaveBeenLastCalledWith('demo');
+    expect(host.textContent).toContain('安装中');
+    expect(host.textContent).toContain(reuse.serverName);
+    api.getInstallationsApi.mockResolvedValueOnce([{ ...installation, status: 'succeeded', progress: 100 }]);
+    await flush(2000);
+    expect(host.textContent).toContain('安装成功');
+    api.getInstallationsApi.mockClear();
+    await flush(4000);
+    expect(api.getInstallationsApi).not.toHaveBeenCalled();
+    expect(api.createInstallationApi).toHaveBeenCalledOnce();
+  });
+
+  it.each(['项目', '账号', '权限'])('安装提交后变更%s，旧请求完成不会刷新或写入其他范围', async (change) => {
+    let finish!: (value: typeof installation) => void;
+    api.createInstallationApi.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await openPlan();
+    button('确认复用并安装').click();
+    await flush();
+    if (change === '项目') route.query = { project: 'other' };
+    if (change === '账号') user.userInfo.userId = 'another-operator';
+    if (change === '权限') permissions.value = ['release.storage.read', 'release.storage.deploy'];
+    await flush();
+    api.getInstallationsApi.mockClear();
+    finish(installation);
+    await flush(4000);
+    expect(api.getInstallationsApi).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain(reuse.serverName);
+    expect(api.createInstallationApi).toHaveBeenCalledOnce();
   });
 
   it('新建时默认选中 2 核 4 GB，确认计费后才按预览价格提交', async () => {

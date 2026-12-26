@@ -10,6 +10,7 @@ import { updateSystemSettingsApi } from '#/api';
 
 const props = defineProps<{ settings: SystemSettings; canManage: boolean }>();
 const router = useRouter();
+// 父页重新读取配置时会先卸载表单。同账号切换分区只改变可见性，保留未保存的输入。
 const { appName, defaultChannel, logRetentionDays, timezone } = props.settings;
 const model = reactive<SystemSettingsUpdate>({ appName, timezone, defaultChannel, logRetentionDays });
 const saving = shallowRef(false);

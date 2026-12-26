@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { InstallationJob } from '#/api/installations';
 import type { ProjectRecord } from '#/api/platform';
 
 import { computed, shallowRef, watch } from 'vue';
@@ -48,6 +49,22 @@ const history = useDeploymentJobs(project);
 const targetRevision = shallowRef(0);
 const workflow = shallowRef<'manual' | 'installation' | 'registration'>('manual');
 const installer = shallowRef<InstanceType<typeof InstallationPanel>>();
+
+function followInstallation(request: Promise<InstallationJob>) {
+  const original = installer.value;
+  const owner = account.value;
+  const selected = project.value;
+  // 提交期间若前进、后退重建了面板，新面板可能在任务落库前已读到空列表。
+  // 只在原账号和项目下重新查询，不把旧响应写入新面板，也不重发安装请求。
+  function refreshIfReplaced() {
+    if (owner === account.value && selected === project.value && canManageAws.value &&
+      installer.value && installer.value !== original) {
+      void installer.value.refresh();
+    }
+  }
+  void request.then(refreshIfReplaced, refreshIfReplaced);
+}
+
 function installed() {
   targetRevision.value++;
   void history.refresh();
@@ -190,6 +207,7 @@ watch(canManageAws, (value) => {
               :initial-channel="route.query.channel === 'beta' ? 'beta' : 'stable'"
               :initial-version="preselectedVersion"
               @installed="installed"
+              @submitting="followInstallation"
             />
           </div>
         </template>

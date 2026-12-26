@@ -12,10 +12,10 @@ import InstallationDialog from './InstallationDialog.vue';
 import { useJobHistory } from './use-deployment-jobs';
 
 const props = defineProps<{ project: string; initialChannel: string; initialVersion: string }>();
-const emit = defineEmits<{ installed: [] }>();
+const emit = defineEmits<{ installed: []; submitting: [request: Promise<InstallationJob>] }>();
 const open = ref(false);
 const { active, failed, jobs, loading, refresh, track } = useJobHistory(toRef(props, 'project'), getInstallationsApi);
-defineExpose({ active, failed });
+defineExpose({ active, failed, refresh });
 const columns = [
   { title: '服务器 / 区域', key: 'server', width: 210 },
   { title: '渠道 / 版本 / 制品', key: 'release', width: 205 },
@@ -99,6 +99,7 @@ function submitted(job: InstallationJob) {
       :initial-channel="initialChannel"
       :initial-version="initialVersion"
       @close="open = false"
+      @submitting="emit('submitting', $event)"
       @submitted="submitted"
       @uncertain="refresh"
     />
