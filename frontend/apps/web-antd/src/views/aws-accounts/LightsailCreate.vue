@@ -122,7 +122,7 @@ async function submit() {
     :mask-closable="false" :ok-button-props="{ disabled: !selection || loading }"
     @ok="review" @cancel="emit('close')"
   >
-    <p class="break-all text-sm text-gray-500">{{ account.name }} · {{ account.accountId }} · {{ region }}</p>
+    <p class="fw-muted break-all text-sm">{{ account.name }} · {{ account.accountId }} · {{ region }}</p>
     <p v-if="loading">正在读取项目、可用区、镜像和套餐…</p>
     <Form v-else-if="options" layout="vertical" autocomplete="off">
       <Form.Item

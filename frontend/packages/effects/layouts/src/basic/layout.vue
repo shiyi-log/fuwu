@@ -36,7 +36,20 @@ import { LayoutTabbar } from './tabbar';
 
 defineOptions({ name: 'BasicLayout' });
 
-const emit = defineEmits<{ clearPreferencesAndLogout: []; clickLogo: [] }>();
+const props = withDefaults(defineProps<{
+  sidebarMenuAutoExpandActive?: boolean;
+  sidebarMenuDefaultOpeneds?: string[];
+}>(), {
+  sidebarMenuAutoExpandActive: true,
+  sidebarMenuDefaultOpeneds: () => [],
+});
+
+const emit = defineEmits<{
+  clearPreferencesAndLogout: [];
+  clickLogo: [];
+  sidebarMenuClose: [string, string[]];
+  sidebarMenuOpen: [string, string[]];
+}>();
 
 const {
   isDark,
@@ -185,6 +198,11 @@ function autoCollapseMenuByRouteMeta(route: RouteLocationNormalizedLoaded) {
 }
 
 const route = useRoute();
+
+function handleSidebarMenuOpen(key: string, parents: string[]) {
+  handleMenuOpen(key, parents);
+  emit('sidebarMenuOpen', key, parents);
+}
 
 onMounted(() => {
   autoCollapseMenuByRouteMeta(route);
@@ -346,14 +364,17 @@ const headerSlots = computed(() => {
     <template #menu>
       <LayoutMenu
         :accordion="preferences.navigation.accordion"
+        :auto-expand-active="props.sidebarMenuAutoExpandActive"
         :collapse="preferences.sidebar.collapsed"
         :collapse-show-title="preferences.sidebar.collapsedShowTitle"
         :default-active="sidebarActive"
         :menus="wrapperMenus(sidebarMenus)"
         :rounded="isMenuRounded"
         :theme="sidebarTheme"
+        :default-openeds="props.sidebarMenuDefaultOpeneds"
         mode="vertical"
-        @open="handleMenuOpen"
+        @close="(key, parents) => emit('sidebarMenuClose', key, parents)"
+        @open="handleSidebarMenuOpen"
         @select="handleMenuSelect"
       />
     </template>

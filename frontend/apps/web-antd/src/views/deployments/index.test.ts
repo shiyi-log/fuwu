@@ -176,8 +176,69 @@ afterEach(() => {
 });
 
 describe('服务器部署', () => {
+  it('把手动部署、记录和外部事实登记分开说明，空目标时保留可理解的前置条件', async () => {
+    api.getDeploymentTargetsApi.mockResolvedValue(targetList());
+    await mount();
+    expect(button('手动部署').getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelector('[aria-label="部署流程"]')?.textContent).toContain('部署登记');
+    expect(host.querySelector('[aria-label="部署流程"]')?.textContent).not.toContain('项目安装');
+    expect(host.textContent).toContain('此项目尚未配置服务器');
+    expect(host.textContent).toContain('暂无部署记录');
+    const manual = host.querySelector<HTMLElement>('[aria-label="手动部署与记录"]')!;
+    const registry = host.querySelector<HTMLElement>('[aria-label="部署登记"]')!;
+    expect(manual.style.display).not.toBe('none');
+    expect(registry.style.display).toBe('none');
+    expect(button('部署到服务器').disabled).toBe(true);
+    button('部署登记').click();
+    await flush();
+    expect(button('部署登记').getAttribute('aria-pressed')).toBe('true');
+    expect(manual.style.display).toBe('none');
+    expect(registry.style.display).not.toBe('none');
+    expect(host.textContent).toContain('只记录已经完成的外部部署');
+    expect(button('手工补登记').disabled).toBe(false);
+    button('手动部署').click();
+    await flush();
+    expect(button('手动部署').getAttribute('aria-pressed')).toBe('true');
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+    expect(api.registerManualDeploymentApi).not.toHaveBeenCalled();
+  });
+
+  it('项目链接失效时仍可独立查看和补登记部署事实', async () => {
+    route.query = { project: 'missing' };
+    await mount();
+    expect(select('项目').value).toBe('');
+    button('部署登记').click();
+    await flush();
+    expect(select('登记项目筛选').textContent).toContain('其他');
+    expect(button('手工补登记').disabled).toBe(false);
+    expect(api.getDeploymentRecordsApi).toHaveBeenCalled();
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+  });
+
+  it('登记筛选与手动部署各自保留，发行深链返回手动部署且不提交', async () => {
+    await mount();
+    await choose('目标服务器', 'sg');
+    button('部署登记').click();
+    await flush();
+    await choose('登记项目筛选', 'other');
+    button('手动部署').click();
+    await flush();
+    expect(select('目标服务器').value).toBe('sg');
+    button('部署登记').click();
+    await flush();
+    expect(select('登记项目筛选').value).toBe('other');
+    route.query = { project: 'demo', channel: 'stable', version: release.version };
+    await flush();
+    expect(button('手动部署').getAttribute('aria-pressed')).toBe('true');
+    expect(select('已发布版本').value).toBe(release.version);
+    expect(api.createDeploymentApi).not.toHaveBeenCalled();
+    expect(api.registerManualDeploymentApi).not.toHaveBeenCalled();
+  });
+
   it('登记另一台服务器成功后仍保留超时请求的重试编号', async () => {
     await mount();
+    button('部署登记').click();
+    await flush();
     const attempt = async (server: string) => {
       button('手工补登记').click();
       await flush();
@@ -205,6 +266,8 @@ describe('服务器部署', () => {
 
   it('补登记外部版本，重试复用请求编号，成功后只读取登记列表', async () => {
     await mount();
+    button('部署登记').click();
+    await flush();
     button('手工补登记').click();
     await flush();
     expect(button('保存登记').disabled).toBe(true);
@@ -548,10 +611,13 @@ describe('服务器部署', () => {
     expect(api.getDeploymentsApi).toHaveBeenCalledTimes(2);
     button('刷新记录').click();
     await flush();
+    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(3);
+    expect(host.textContent).not.toContain('已暂停轮询');
+    expect(host.textContent).not.toContain('排队中');
     expect(host.textContent).toContain('部署中');
     permissions.value = ['release.storage.read'];
     await flush(6000);
-    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(2);
+    expect(api.getDeploymentsApi).toHaveBeenCalledTimes(3);
     expect(host.textContent).not.toContain('新加坡节点');
   });
 });
@@ -585,6 +651,8 @@ describe('一键安装', () => {
 
   async function openPlan() {
     await mount();
+    button('项目安装').click();
+    await flush();
     button('一键安装').click();
     await flush();
     button('查看安装计划').click();
@@ -707,6 +775,9 @@ describe('一键安装', () => {
     api.getInstallationsApi.mockResolvedValueOnce([{ ...installation, ...create, status: 'running' }])
       .mockResolvedValueOnce([{ ...installation, ...create, status: 'failed', message: '健康检查失败' }]);
     await mount();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('进行中的安装 1');
+    button('项目安装').click();
+    await flush();
     expect(host.textContent).toContain('安装中');
     await flush(2000);
     expect(host.textContent).toContain('健康检查失败');
@@ -714,6 +785,7 @@ describe('一键安装', () => {
     permissions.value = ['release.storage.deploy', 'release.storage.read'];
     await flush(3000);
     expect(host.textContent).not.toContain('一键安装');
+    expect(button('手动部署').getAttribute('aria-pressed')).toBe('true');
     expect(host.textContent).not.toContain('健康检查失败');
     expect(api.getInstallationsApi).toHaveBeenCalledTimes(2);
   });
@@ -725,6 +797,8 @@ describe('一键安装', () => {
     expect(api.getInstallationsApi).not.toHaveBeenCalled();
     api.getInstallationsApi.mockRejectedValueOnce(new Error());
     permissions.value = [...permissions.value, 'release.storage.deploy'];
+    await flush();
+    button('项目安装').click();
     await flush();
     expect(button('一键安装').disabled).toBe(true);
     button('刷新安装记录').click();

@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router';
 
 import { LOGIN_PATH } from '@vben/constants';
 import { preferences } from '@vben/preferences';
-import { resetAllStores, useAccessStore, useUserStore } from '@vben/stores';
+import { resetAllStores, useAccessStore, useTabbarStore, useUserStore } from '@vben/stores';
 
 import { notification } from 'ant-design-vue';
 import { defineStore } from 'pinia';
@@ -107,6 +107,9 @@ export const useAuthStore = defineStore('auth', () => {
       } else if (onSuccess) {
         await onSuccess();
       } else {
+        // 登录前的 /projects 访问会在动态路由生成前留下一个旧标签。
+        // 清除它，避免登录后与项目说明同时保留一个过期的项目列表视图。
+        useTabbarStore().$reset();
         const redirectPath =
           sanitizeRedirectPath(router.currentRoute.value.query.redirect) ??
           sanitizeRedirectPath(userInfo.homePath) ??

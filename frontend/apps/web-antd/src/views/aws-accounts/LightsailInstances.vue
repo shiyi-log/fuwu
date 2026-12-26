@@ -102,67 +102,76 @@ watch([accountId, region, refresh], async ([id, selectedRegion], _, onCleanup) =
 </script>
 
 <template>
-  <Drawer open title="Lightsail 实例" :width="canImport ? 'min(100vw, 1024px)' : 'min(100vw, 960px)'" @close="$emit('close')">
-    <div class="mb-3 flex flex-wrap items-end gap-3">
-      <div class="min-w-0 grow basis-60">
-        <div class="mb-1">AWS 账号</div>
-        <Select
-          class="w-full" aria-label="AWS 账号" :value="accountId"
-          :options="accountOptions" show-search option-filter-prop="label"
-          @update:value="selectAccount"
-        />
-      </div>
-      <div class="grow basis-48">
-        <div class="mb-1">区域</div>
-        <Select
-          v-model:value="region" class="w-full" aria-label="区域" show-search
-          :options="regions.map((value) => ({ value, label: value }))"
-        />
-      </div>
-      <Button :loading="loading" @click="refresh++">刷新实例</Button>
-      <Button v-if="canImport" type="primary" @click="creating = true">创建服务器</Button>
-    </div>
-    <div v-if="canImport" class="mb-4">
-      <div class="mb-2 flex flex-wrap gap-2">
-        <Button :type="readyOnly ? 'primary' : 'default'" :aria-pressed="readyOnly" @click="readyOnly = true">可登录服务器</Button>
-        <Button :type="!readyOnly ? 'primary' : 'default'" :aria-pressed="!readyOnly" @click="readyOnly = false">全部云实例</Button>
-      </div>
-      <p class="mb-0 text-sm text-gray-500">
-        {{ readyOnly ? '查看 SSH 已就绪的服务器。导入已有主机，请切换至「全部云实例」。' :
-          '可导入有公网 IPv4 的运行中 Linux 实例。导入后选择发行版本，确认后才会部署。' }}
-      </p>
-    </div>
-    <Alert v-if="error" type="error" :message="error" show-icon />
-    <div v-else-if="!loading && !rows.length" class="py-8 text-center text-gray-500">
-      {{ instances.length ? '该区域暂无可登录服务器' : '该区域暂无 Lightsail 实例' }}
-    </div>
-    <Table
-      v-else row-key="name" size="small" :loading="loading" :columns="columns"
-      :data-source="rows" :scroll="{ x: canImport ? 902 : 758 }" :pagination="{ pageSize: 10, hideOnSinglePage: true }"
-    >
-      <template #bodyCell="{ column, record }">
-        <div v-if="column.key === 'name'" class="break-all font-medium">{{ record.name }}</div>
-        <div v-else-if="column.key === 'state'" class="flex flex-wrap gap-1">
-          <Tag :color="record.state === 'running' ? 'green' : 'default'">
-            {{ labels[record.state] || record.state || '未知' }}
-          </Tag>
-          <Tag v-if="canImport && record.loginReady" color="blue">可登录</Tag>
+  <Drawer open title="Lightsail 实例与部署目标" :width="canImport ? 'min(100vw, 1024px)' : 'min(100vw, 960px)'" @close="$emit('close')">
+    <div class="fw-stack">
+      <div class="fw-toolbar items-end">
+        <div class="min-w-0 grow basis-60">
+          <div class="mb-1">AWS 账号</div>
+          <Select
+            class="w-full" aria-label="AWS 账号" :value="accountId"
+            :options="accountOptions" show-search option-filter-prop="label"
+            @update:value="selectAccount"
+          />
         </div>
-        <span v-else-if="column.key === 'availabilityZone'">{{ record.availabilityZone || '—' }}</span>
-        <div v-else-if="column.key === 'address'" class="break-all font-mono text-xs">
-          <div>{{ record.publicIpAddress || '—' }}</div>
-          <div class="mt-1 text-gray-500">{{ record.privateIpAddress || '—' }}</div>
+        <div class="grow basis-48">
+          <div class="mb-1">区域</div>
+          <Select
+            v-model:value="region" class="w-full" aria-label="区域" show-search
+            :options="regions.map((value) => ({ value, label: value }))"
+          />
         </div>
-        <div v-else-if="column.key === 'image'" class="break-all">
-          <div>{{ record.blueprintName || '—' }}</div>
-          <div class="mt-1 text-xs text-gray-500">{{ record.bundleId || '—' }}</div>
+        <Button :loading="loading" @click="refresh++">刷新实例</Button>
+        <Button v-if="canImport" type="primary" @click="creating = true">创建服务器</Button>
+      </div>
+      <Alert
+        v-if="!canImport"
+        type="info"
+        show-icon
+        message="当前仅可查看 AWS 云实例"
+        description="导入目标或新建实例还需发行读取和服务器部署权限。"
+      />
+      <div v-if="canImport">
+        <div class="mb-2 flex flex-wrap gap-2">
+          <Button :type="readyOnly ? 'primary' : 'default'" :aria-pressed="readyOnly" @click="readyOnly = true">可登录服务器</Button>
+          <Button :type="!readyOnly ? 'primary' : 'default'" :aria-pressed="!readyOnly" @click="readyOnly = false">全部云实例</Button>
         </div>
-        <template v-else-if="column.key === 'deploy'">
-          <span v-if="record.unavailable" class="text-xs text-gray-500">{{ record.unavailable }}</span>
-          <Button v-else size="small" @click="selectedInstance = record as LightsailInstance">导入部署目标</Button>
+        <p class="fw-muted mb-0 text-sm">
+          {{ readyOnly ? '查看 SSH 已就绪的服务器。导入已有主机，请切换至「全部云实例」。' :
+            '可导入有公网 IPv4 的运行中 Linux 实例。导入后选择发行版本，确认后才会部署。' }}
+        </p>
+      </div>
+      <Alert v-if="error" type="error" :message="error" show-icon />
+      <div v-else-if="!loading && !rows.length" class="fw-muted py-8 text-center">
+        {{ instances.length ? '该区域暂无可登录服务器' : '该区域暂无 Lightsail 实例' }}
+      </div>
+      <Table
+        v-else row-key="name" size="small" :loading="loading" :columns="columns"
+        :data-source="rows" :scroll="{ x: canImport ? 902 : 758 }" :pagination="{ pageSize: 10, hideOnSinglePage: true }"
+      >
+        <template #bodyCell="{ column, record }">
+          <div v-if="column.key === 'name'" class="break-all font-medium">{{ record.name }}</div>
+          <div v-else-if="column.key === 'state'" class="flex flex-wrap gap-1">
+            <Tag :color="record.state === 'running' ? 'green' : 'default'">
+              {{ labels[record.state] || record.state || '未知' }}
+            </Tag>
+            <Tag v-if="canImport && record.loginReady" color="blue">可登录</Tag>
+          </div>
+          <span v-else-if="column.key === 'availabilityZone'">{{ record.availabilityZone || '—' }}</span>
+          <div v-else-if="column.key === 'address'" class="break-all font-mono text-xs">
+            <div>{{ record.publicIpAddress || '—' }}</div>
+            <div class="fw-muted mt-1">{{ record.privateIpAddress || '—' }}</div>
+          </div>
+          <div v-else-if="column.key === 'image'" class="break-all">
+            <div>{{ record.blueprintName || '—' }}</div>
+            <div class="fw-muted mt-1 text-xs">{{ record.bundleId || '—' }}</div>
+          </div>
+          <template v-else-if="column.key === 'deploy'">
+            <span v-if="record.unavailable" class="fw-muted text-xs">{{ record.unavailable }}</span>
+            <Button v-else size="small" @click="selectedInstance = record as LightsailInstance">导入部署目标</Button>
+          </template>
         </template>
-      </template>
-    </Table>
+      </Table>
+    </div>
   </Drawer>
   <LightsailCreate
     v-if="canImport && selectedAccount && creating"

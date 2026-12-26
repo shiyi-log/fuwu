@@ -229,7 +229,7 @@ function cancel() {
         <strong>{{ plan.serverName }}</strong>
         <span>{{ account?.name }} · {{ account?.accountId }} · {{ region }}</span>
         <span>{{ channel }} · {{ version }} · {{ file?.name }}</span>
-        <span class="font-mono text-xs text-gray-500">SHA-256 {{ file?.sha256 }}</span>
+        <span class="font-mono text-xs fw-muted">SHA-256 {{ file?.sha256 }}</span>
         <span>安装配置　{{ plan.profileName }}</span>
         <span>健康检查　端口 {{ plan.port }} · {{ plan.healthPath }}</span>
       </div>

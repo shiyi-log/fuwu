@@ -8,6 +8,8 @@ import { sanitizeRequestError } from '#/api/request-errors';
 
 import SettingsPage from './index.vue';
 
+const user = { userInfo: { roles: ['superadmin'] } };
+vi.mock('@vben/stores', () => ({ useUserStore: () => user }));
 const api = vi.hoisted(() => ({
   getGithubAuthorizationApi: vi.fn(),
   getSystemSettingsApi: vi.fn(),
@@ -65,6 +67,13 @@ async function mount(provider = 'S3ObjectStore', destinationLocked?: boolean) {
   app = createApp(SettingsPage);
   app.mount(host);
   await flush();
+  await switchSection('对象存储');
+}
+async function switchSection(section: string) {
+  const button = [...host.querySelectorAll('button')].find((item) => item.textContent === section)!;
+  button.click();
+  await nextTick();
+  expect(button.getAttribute('aria-pressed')).toBe('true');
 }
 function field(label: string) {
   return host.querySelector<HTMLInputElement>(`label[aria-label="${label}"] input`)!;
@@ -81,17 +90,40 @@ function saveButton() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  user.userInfo.roles = ['superadmin'];
   api.getGithubAuthorizationApi.mockResolvedValue({ authorized: false });
   api.updateObjectStorageSettingsApi.mockResolvedValue({ ...target, credentialsConfigured: true });
 });
 afterEach(() => app.unmount());
 
 describe('系统设置中的对象存储', () => {
+  it('仅有设置管理权限的普通管理员可读目标和凭据状态，无编辑控件', async () => {
+    user.userInfo.roles = ['viewer'];
+    await mount('S3ObjectStore', false);
+    expect(host.textContent).toContain('对象存储修改还需要超级管理员权限');
+    expect(host.textContent).toContain(target.endpoint);
+    for (const label of [...destinationFields, ...credentialFields]) expect(field(label)).toBeNull();
+    expect(saveButton()).toBeUndefined();
+    expect(api.updateObjectStorageSettingsApi).not.toHaveBeenCalled();
+  });
+
+  it('兼容超级管理员别名，离开存储面板后清空未提交的凭据', async () => {
+    user.userInfo.roles = ['super'];
+    await mount('S3ObjectStore', false);
+    for (const label of credentialFields) await fill(label, 'offline-sample');
+    await switchSection('通用配置');
+    await switchSection('对象存储');
+    for (const label of credentialFields) expect(field(label).value).toBe('');
+    expect(api.updateObjectStorageSettingsApi).not.toHaveBeenCalled();
+  });
+
   it('GitHub 授权状态读取失败时仍可轮换已锁定 S3 目标的凭据', async () => {
     api.getGithubAuthorizationApi.mockRejectedValueOnce({ status: 503 });
     await mount('S3ObjectStore', true);
+    await switchSection('GitHub 授权');
     expect(host.textContent).toContain('GitHub 授权状态读取失败');
     expect(host.textContent).not.toContain('Token 未配置');
+    await switchSection('对象存储');
     expect(field('Bucket').disabled).toBe(true);
     expect(field('Secret Access Key').disabled).toBe(false);
     await fill('Access Key ID', 'test-access');
@@ -125,6 +157,7 @@ describe('系统设置中的对象存储', () => {
     });
     expect(field('Secret Access Key').value).toBe('');
     expect(field(endpointLabel).value).toBe(target.endpoint);
+    expect(field('Bucket').disabled).toBe(true);
   });
 
   it('未锁定时默认地址随区域变化，阻止误填桶域名并引导清空', async () => {

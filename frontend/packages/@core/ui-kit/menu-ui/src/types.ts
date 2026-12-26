@@ -13,6 +13,11 @@ interface MenuProps {
    */
   accordion?: boolean;
   /**
+   * @zh_CN 是否根据当前激活项自动展开父级菜单
+   * @default true
+   */
+  autoExpandActive?: boolean;
+  /**
    * @zh_CN 菜单是否折叠
    * @default false
    */

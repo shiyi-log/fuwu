@@ -105,6 +105,7 @@ onBeforeUnmount(() => {
         is('collapse-show-title', collapseShowTitle),
       ]"
       role="menuitem"
+      :aria-current="active ? 'page' : undefined"
       @click.prevent.stop="handleClick"
     >
       <VbenTooltip

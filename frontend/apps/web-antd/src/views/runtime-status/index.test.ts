@@ -87,6 +87,24 @@ describe('runtime status page', () => {
     expect(api.getRuntimeStatusApi).toHaveBeenCalledTimes(2);
   });
 
+  it('does not infer persistence from an unconfigured non-memory provider', async () => {
+    api.getRuntimeStatusApi.mockResolvedValue({
+      ...healthyStatus,
+      status: 'degraded',
+      components: {
+        ...healthyStatus.components,
+        objectStorage: {
+          status: 'not_configured', provider: 'ExternalObjectStore', bucket: null,
+          region: null, reachable: null, connectivityCheckedAt: null,
+        },
+      },
+    });
+    await mount();
+    expect(host.textContent).toContain('未配置连通性检查');
+    expect(host.textContent).toContain('不能据此判断存储是否可用');
+    expect(host.textContent).not.toContain('数据不会持久保存');
+  });
+
   it('does not request status without settings management permission', async () => {
     permissions.value = [];
     await mount();

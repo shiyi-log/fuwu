@@ -203,7 +203,9 @@ async function removeTarget() {
     <template #extra>
       <Button :loading="loading" :disabled="submitting" @click="reload++">刷新版本和目标</Button>
     </template>
+    <p class="fw-muted mb-4 text-sm">选择已发布制品和已登记的目标服务器。部署可能重启服务，不会创建服务器或更改发行渠道指针。</p>
     <Alert v-if="!secure" class="mb-4" type="warning" show-icon message="部署和移除目标需要 HTTPS 或本机直连。" />
+    <Alert v-else-if="!historyReady" class="mb-4" type="info" show-icon message="需先读取部署记录以确认目标是否空闲。读取失败时请在下方刷新记录。" />
     <Alert v-if="notice" class="mb-4" type="warning" show-icon :message="notice" />
     <Alert v-if="removed" class="mb-4" type="success" show-icon :message="removed" />
     <Form layout="vertical">
@@ -246,7 +248,9 @@ async function removeTarget() {
           </div>
         </div>
         <Alert v-if="!targets.length && !unavailable.length" show-icon type="info"
-          message="此项目尚未配置服务器。可从 AWS 账号导入 Lightsail 实例，或请管理员配置 SSH 部署目标（FUWU_DEPLOY_TARGETS_FILE）。" />
+          :message="canManageAws
+            ? '此项目尚未配置服务器。可从 AWS 账号导入 Lightsail 实例，或请管理员配置 SSH 部署目标（FUWU_DEPLOY_TARGETS_FILE）。'
+            : '此项目尚未配置服务器。请管理员导入 Lightsail 实例或配置 SSH 部署目标（FUWU_DEPLOY_TARGETS_FILE）。'" />
         <Alert v-else-if="!targetOptions.length && !unavailable.length" show-icon type="info" message="当前渠道未绑定服务器，请切换渠道或联系管理员。" />
         <Alert v-else-if="busy" show-icon type="warning" message="目标服务器正在部署，请等待任务结束。" />
         <Alert v-if="!releases.length" class="mt-2" show-icon type="info" message="当前渠道没有已发布版本。" />
@@ -256,9 +260,9 @@ async function removeTarget() {
         <div class="min-w-0">
           <template v-if="artifact">
             <div class="break-all font-medium">{{ artifact.name }} · {{ artifact.size.toLocaleString('zh-CN') }} 字节</div>
-            <div class="mt-1 break-all font-mono text-xs text-gray-500">SHA-256 {{ artifact.sha256 }}</div>
+            <div class="mt-1 break-all font-mono text-xs fw-muted">SHA-256 {{ artifact.sha256 }}</div>
           </template>
-          <div v-else class="text-sm text-gray-500">选择版本和制品，核对文件大小与 SHA-256。</div>
+          <div v-else class="text-sm fw-muted">选择版本和制品，核对文件大小与 SHA-256。</div>
         </div>
         <Button type="primary" :disabled="!ready" :loading="submitting && confirmation === 'deploy'"
           @click="confirmation = 'deploy'">部署到服务器</Button>

@@ -29,8 +29,8 @@ vi.mock('vue-router', () => ({ useRoute: () => route }));
 vi.mock('@vben/access', () => ({ useAccess: () => ({
   hasAccessByCodes: (codes: string[]) => codes.every((code) => permissions.value.includes(code)),
 }) }));
-vi.mock('@vben/common-ui', () => ({
-  Page: defineComponent({ setup: (_, { slots }) => () => h('main', slots.default?.()) }),
+vi.mock('#/views/projects/ProjectPage.vue', () => ({
+  default: defineComponent({ setup: (_, { slots }) => () => h('main', slots.default?.()) }),
 }));
 vi.mock('ant-design-vue', async () => {
   const { defineComponent, h } = await import('vue');
@@ -103,6 +103,7 @@ beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks();
   sessionStorage.clear();
   user.userInfo.userId = 'alice';
+  user.userInfo.roles = ['superadmin'];
   for (const mock of Object.values(api)) mock.mockReset();
   route.meta.projectId = 'heyue'; route.meta.projectName = 'Heyue';
   permissions.value = ['release.storage.read', 'release.storage.publish'];
@@ -131,9 +132,31 @@ async function switchChannel(channel: string) {
 async function sync() {
   button('立即检查并同步').click();
   await flush();
+  button('确认检查并同步').click();
+  await flush();
 }
 
 describe('发行页面查询和手动同步', () => {
+  it('回滚入口需同时满足角色和权限，撤销角色关闭未提交的确认框', async () => {
+    api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.0.13', channel: 'stable', status: 'published' }]);
+    await mount();
+    expect(host.textContent).not.toContain('回滚到此版本');
+    permissions.value.push('release.storage.rollback');
+    await flush();
+    button('回滚到此版本').click();
+    await flush();
+    expect(host.textContent).toContain('Heyue（heyue）');
+    expect(host.textContent).toContain('stable / 1.0.13');
+    button('确认回滚').click();
+    await flush();
+    expect(messages.warning).toHaveBeenCalledWith('请输入 ROLLBACK，并填写回滚原因。');
+    user.userInfo.roles = [];
+    await flush();
+    expect(host.textContent).not.toContain('回滚到此版本');
+    expect(host.textContent).not.toContain('确认回滚');
+    expect(api.rollbackReleaseApi).not.toHaveBeenCalled();
+  });
+
   it('部署入口需要读取和部署权限，只携带已发布的项目、渠道、版本', async () => {
     const release = { project_id: 'heyue', version: '1.0.15', channel: 'stable', status: 'published' };
     api.getReleaseListApi.mockResolvedValue([release, { ...release, status: 'draft', version: '1.0.16' }]);
@@ -179,6 +202,46 @@ describe('发行页面查询和手动同步', () => {
     expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
     await sync();
     expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'beta');
+  });
+
+  it('首次点击同步只打开确认，确认后才提交后台任务', async () => {
+    await mount();
+    button('立即检查并同步').click();
+    await flush();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('此操作会提交后台同步任务');
+    button('确认检查并同步').click();
+    await flush();
+    expect(api.syncLatestGitHubReleaseApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable');
+  });
+
+  it.each(['账号', '权限', '频道', '项目'])('确认框打开后切换%s，不会提交旧上下文同步', async (target) => {
+    await mount();
+    button('立即检查并同步').click();
+    await flush();
+    const confirm = button('确认检查并同步');
+    if (target === '账号') user.userInfo.userId = 'bob';
+    if (target === '权限') permissions.value = ['release.storage.read'];
+    if (target === '项目') route.meta.projectId = 'bark';
+    if (target === '频道') await switchChannel('beta');
+    await flush();
+    expect(host.textContent).not.toContain('此操作会提交后台同步任务');
+    confirm.click();
+    await flush();
+    expect(api.syncLatestGitHubReleaseApi).not.toHaveBeenCalled();
+  });
+
+  it('存储与审计读取失败不误报空任务或空审计，清单仍可读', async () => {
+    api.getReleaseStorageStatusApi.mockRejectedValue({ status: 503 });
+    api.getReleaseAuditApi.mockRejectedValue({ status: 403 });
+    api.getReleaseListApi.mockResolvedValue([{ project_id: 'heyue', version: '1.2.3', channel: 'stable' }]);
+    await mount();
+    expect(host.textContent).toContain('存储状态加载失败');
+    expect(host.textContent).toContain('审计记录加载失败');
+    expect(host.textContent).not.toContain('尚无任务');
+    expect(host.textContent).not.toContain('没有发行审计记录');
+    expect(host.textContent).toContain('发行记录 1 条');
+    expect(host.textContent).toContain('1.2.3');
   });
 
   it('设置读取失败时仅显示 stable，等待用户操作', async () => {
@@ -236,6 +299,8 @@ describe('发行页面查询和手动同步', () => {
     await mount();
 
     expect(host.textContent).toContain('版本清单加载超时');
+    expect(host.textContent).not.toContain('没有发行记录');
+    expect(host.textContent).not.toContain('尚未发布到 stable');
     expect(host.textContent).toContain('16');
     expect(host.textContent).toContain('publish');
     expect(host.textContent).not.toContain('发行数据加载失败，请确认后端服务和访问权限已配置。');
@@ -253,7 +318,7 @@ describe('发行页面查询和手动同步', () => {
 
     expect(host.textContent).toContain('S3ObjectStore');
     expect(host.textContent).toContain('publish');
-    expect(host.textContent).toContain('4immutable 记录');
+    expect(host.textContent).toContain('发行记录 4 条');
 
     expect(api.getReleaseListApi).toHaveBeenCalledExactlyOnceWith('heyue', 'stable', false);
     metadata.resolve([record]);

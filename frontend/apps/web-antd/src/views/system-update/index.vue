@@ -247,7 +247,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Page title="系统更新" description="检查并在线升级 Fuwu 服务">
+  <Page title="系统更新" description="核对服务版本、发行说明与文件校验信息，跟踪更新任务。">
     <Alert v-if="!canManage" message="当前账号没有系统更新权限。" show-icon type="error" />
     <Alert v-if="error" :message="error" show-icon type="error" class="mb-4" />
     <Alert v-if="notice" :message="notice" show-icon type="warning" class="mb-4" />
@@ -260,11 +260,11 @@ onBeforeUnmount(() => {
     <div v-if="canManage && trackedJobId && !job" class="mb-4">更新任务 ID：{{ trackedJobId }}</div>
     <Spin v-if="canManage" :spinning="loading && !job">
       <Card v-if="job" class="mb-4" title="更新任务">
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-3" role="status">
           <Tag :color="jobColor">{{ jobLabel }}</Tag>
-          <span class="text-sm text-gray-500">{{ job.message || '服务端正在处理更新任务。' }}</span>
+          <span class="text-sm fw-muted">{{ job.message || '服务端正在处理更新任务。' }}</span>
         </div>
-        <Progress class="mt-3" :percent="Math.max(0, Math.min(100, job.progress))" :status="job.status === 'failed' ? 'exception' : job.status === 'succeeded' ? 'success' : 'active'" />
+        <Progress class="mt-3" :percent="Math.max(0, Math.min(100, job.progress))" :status="['rolled_back', 'failed'].includes(job.status) ? 'exception' : job.status === 'succeeded' ? 'success' : 'active'" />
         <Descriptions class="mt-3" :column="1" bordered size="small">
           <Descriptions.Item label="任务 ID">{{ job.jobId }}</Descriptions.Item>
           <Descriptions.Item label="版本变更">{{ job.fromVersion }} → {{ job.toVersion }}</Descriptions.Item>
@@ -275,40 +275,25 @@ onBeforeUnmount(() => {
       </Card>
 
       <template v-if="update">
-        <Alert
-          v-if="update.updateAvailable && !updateBusy"
-          message="已发现新版本，可从此页面提交线上更新任务。"
-          show-icon
-          type="warning"
-          class="mb-4"
-        />
-        <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <Card title="更新状态">
-            <Tag :color="statusColor">{{ statusLabel }}</Tag>
-            <div class="mt-3 text-2xl font-semibold">{{ update.currentVersion }}</div>
-            <div class="mt-1 text-sm text-gray-500">当前服务版本</div>
-          </Card>
-          <Card title="最新正式版">
-            <div class="text-2xl font-semibold">{{ update.latestVersion }}</div>
-            <div class="mt-1 text-sm text-gray-500">{{ update.tag }} · {{ formatDate(update.publishedAt) }}</div>
-          </Card>
-          <Card title="发行操作">
+        <Card>
+          <div class="fw-toolbar">
+            <div class="version-pair">
+              <div><span class="fw-muted">当前服务版本</span><strong>{{ update.currentVersion }}</strong></div>
+              <div><span class="fw-muted">最新正式版</span><strong>{{ update.latestVersion }}</strong></div>
+              <Tag :color="statusColor">{{ statusLabel }}</Tag>
+            </div>
             <Space wrap>
               <Button :loading="loading" :disabled="updateBusy" @click="load()">重新检查</Button>
               <Button v-if="update.updateAvailable" type="primary" :disabled="updateBusy || loading" @click="showUpdateConfirm">在线更新</Button>
-              <a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer">查看 GitHub Release</a>
             </Space>
-          </Card>
-        </div>
-
-        <Card class="mt-4" title="版本信息">
-          <Descriptions :column="1" bordered size="small">
-            <Descriptions.Item label="当前版本">{{ update.currentVersion }}</Descriptions.Item>
-            <Descriptions.Item label="最新版本">{{ update.latestVersion }}</Descriptions.Item>
-            <Descriptions.Item label="Tag">{{ update.tag }}</Descriptions.Item>
-            <Descriptions.Item label="发布时间">{{ formatDate(update.publishedAt) }}</Descriptions.Item>
-            <Descriptions.Item label="Release 地址">{{ releaseUrl || '未返回有效 GitHub Release 地址' }}</Descriptions.Item>
-          </Descriptions>
+          </div>
+          <div class="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <span class="fw-muted">{{ update.tag }} · 发布于 {{ formatDate(update.publishedAt) }}</span>
+            <a v-if="releaseUrl" :href="releaseUrl" target="_blank" rel="noopener noreferrer">查看 GitHub Release ↗</a>
+            <span v-else class="fw-muted">未返回有效 GitHub Release 地址</span>
+          </div>
+          <Alert v-if="update.updateAvailable && !updateBusy" type="warning" show-icon class="mt-4"
+            message="可从此页面提交线上更新任务。更新会重启服务，可能短暂中断访问，请先确认维护时间。" />
         </Card>
 
         <Card class="mt-4" title="发行说明">
@@ -316,19 +301,34 @@ onBeforeUnmount(() => {
         </Card>
 
         <Card class="mt-4" title="发行资产">
-          <List v-if="assets.length" :data-source="assets" item-layout="horizontal">
+          <List v-if="assets.length" :data-source="assets" item-layout="horizontal" style="overflow-wrap: anywhere">
             <template #renderItem="{ item }">
               <List.Item>
                 <List.Item.Meta :description="`${formatBytes(item.size)} · SHA-256 ${item.digest || '未提供'}`" :title="item.name" />
               </List.Item>
             </template>
           </List>
-          <div v-else class="text-sm text-gray-500">没有可显示的发行资产。</div>
+          <div v-else class="text-sm fw-muted">没有可显示的发行资产。</div>
         </Card>
       </template>
     </Spin>
-    <Modal v-model:open="confirmOpen" title="确认在线更新" :confirm-loading="starting" ok-text="开始更新" cancel-text="取消" @ok="startUpdate">
+    <Modal v-model:open="confirmOpen" title="确认在线更新" :confirm-loading="starting" :ok-button-props="{ danger: true }" ok-text="开始更新" cancel-text="取消" @ok="startUpdate">
       <Alert type="warning" show-icon :message="`将从 ${update?.currentVersion} 更新到 ${update?.latestVersion}（${update?.tag}）。服务会按发布包校验、备份、切换并重启，失败时尝试回滚。`" />
     </Modal>
   </Page>
 </template>
+
+<style scoped>
+.version-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 32px;
+}
+.version-pair strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+</style>

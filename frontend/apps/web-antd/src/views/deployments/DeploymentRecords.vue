@@ -8,6 +8,7 @@ import { Alert, Button, Card, Input, Select, Table, Tag } from 'ant-design-vue';
 
 import { getDeploymentRecordsApi } from '#/api';
 
+import { secure } from './deployment-options';
 import ManualDeployment from './ManualDeployment.vue';
 
 const props = defineProps<{ currentProject?: string; projects: ProjectRecord[] }>();
@@ -86,17 +87,21 @@ onMounted(() => { void refresh(); });
 
 <template>
   <Card title="项目部署登记">
-    <template #extra>
-      <div class="flex gap-2">
+    <div class="fw-toolbar mb-4">
+      <p class="fw-muted mb-0 max-w-3xl text-sm">此处汇总自动部署成功记录和手工登记。补登记只记录已经完成的外部部署，不会连接服务器或执行部署。</p>
+      <div class="flex flex-wrap gap-2">
         <ManualDeployment :projects="projectOptions" :project="project || currentProject" :channel="channel" @saved="saved" />
-        <Button :loading="loading" @click="refresh">刷新记录</Button>
+        <Button :loading="loading" @click="refresh">刷新登记</Button>
       </div>
-    </template>
+    </div>
+    <Alert v-if="!secure" class="mb-4" type="warning" show-icon message="补登记需要 HTTPS 或本机直连。" />
+    <Alert v-else-if="!projects.length" class="mb-4" type="info" show-icon message="补登记需要可选的启用项目，仍可查询历史记录。" />
     <Alert v-if="notice" class="mb-3" type="success" show-icon closable :message="notice" @close="notice = ''" />
     <div class="mb-4 flex flex-wrap items-center gap-3">
-      <span class="text-sm text-gray-500">按 UTC 日期筛选。手工记录由操作人申报，未经自动核验。</span>
+      <span class="text-sm fw-muted">按 UTC 日期筛选。手工记录由操作人申报，未经自动核验。</span>
       <Select
         v-model:value="project"
+        aria-label="登记项目筛选"
         allow-clear
         class="w-full sm:w-56"
         placeholder="全部项目"
@@ -114,7 +119,7 @@ onMounted(() => { void refresh(); });
       show-icon
       message="项目部署登记加载失败，请刷新重试。"
     />
-    <div v-else-if="!records.length && !loading" class="py-8 text-center text-gray-500">
+    <div v-else-if="!records.length && !loading" class="py-8 text-center fw-muted">
       暂无符合条件的部署登记
     </div>
     <Table
@@ -145,11 +150,11 @@ onMounted(() => { void refresh(); });
         </template>
         <template v-else-if="column.key === 'target'">
           <div class="break-all font-medium">{{ record.targetName }}</div>
-          <div v-if="record.targetId" class="break-all font-mono text-xs text-gray-500">{{ record.targetId }}</div>
+          <div v-if="record.targetId" class="break-all font-mono text-xs fw-muted">{{ record.targetId }}</div>
         </template>
         <template v-else-if="column.key === 'artifact'">
           <div class="break-all">{{ record.artifact || '未填写' }}</div>
-          <span v-if="record.sha256" :title="record.sha256" class="font-mono text-xs text-gray-500">
+          <span v-if="record.sha256" :title="record.sha256" class="font-mono text-xs fw-muted">
             SHA256 {{ record.sha256.slice(0, 12) }}…
           </span>
         </template>
