@@ -8,7 +8,7 @@
 
 ### 发行与恢复点
 
-- [组织 PR #23](https://github.com/shiyi-work/fuwu/pull/23) 合并后，[正式版 v0.3.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.4) 固定在 `a62b399d2b876aa26efcfecf43cc115f779d0238)。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/51927211619) 四项、[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/51927581357) 七项通过。已下载源码包、更新包和校验清单。更新包为 1,898,278 字节，SHA-256 为 `0945f58f1fb3be5a6c6efe586448a2a172086d3fef8770331f93a6701edd4b80`。
+- [组织 PR #23](https://github.com/shiyi-work/fuwu/pull/23) 合并后，[正式版 v0.3.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.4) 固定在 `a62b399d2b876aa26efcfecf43cc115f779d0238`。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/51927211619) 四项、[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/51927581357) 七项通过。已下载源码包、更新包和校验清单。更新包为 1,898,278 字节，SHA-256 为 `0945f58f1fb3be5a6c6efe586448a2a172086d3fef8770331f93a6701edd4b80`。
 - 发行后经[个人同步 PR #19](https://github.com/shiyi-log/fuwu/pull/19) 快进，个人、组织和本地主线当时均为 `a62b399`。个人仓库 11 条目标 Dependabot 告警均转为 `fixed`。组织仓库未启用该告警接口，未单独计数。
 - 升级前，旧版 286 个安装文件与正式包一致。首次手工备份约 832 MB。随后其他项目登记和发布改变了数据，待写入结束后于 09:41 补做约 844 MB 的最终备份。包含原版本和虚拟环境、配置及凭据、暂存区、任务状态、服务单元、两站 Nginx 配置和 SQLite 一致性快照。提交更新前再次核实无活动任务、业务表与最终备份一致。
 - 两份手工备份和更新器切换前的自动数据库备份均已做隔离恢复检查。最终手工快照与自动备份均通过 SQLite 完整性、外键和关键表摘要检查。备份目录权限为 `0700`，数据库快照为 `0600`。保留旧版恢复目录，未执行生产回滚或整桶复制。
