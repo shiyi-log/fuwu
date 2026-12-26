@@ -95,11 +95,13 @@ cd frontend
 pnpm install --frozen-lockfile
 ```
 
-运行 Fuwu 管理台业务测试。
+运行 Fuwu 管理台业务测试。第一步用 ESM 和 CommonJS 分别加载 Cheerio，验证构建插件中的脚本选择、修改和 HTML 序列化，随后运行管理台 Vitest 套件。
 
 ```bash
 pnpm test:fuwu
 ```
+
+单独核对 HTML 依赖链时可在 `frontend` 执行 `node internal/vite-config/check-fuwu-html.mjs`。当前的 `cheerio-select` 和 `css-select` 仍会调用 `domutils.isTag`，锁定版本的补丁通过 `domhandler` 导出该函数。升级相关依赖时，应在移除补丁的干净安装上重新验证这两种加载方式和生产构建。
 
 运行 web-antd 类型检查和生产构建。
 

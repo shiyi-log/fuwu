@@ -103,7 +103,7 @@ catalog:
   dotenv: ^17.4.2
   echarts: ^6.1.0
   element-plus: ^2.14.0
-  es-toolkit: ^1.46.1
+  es-toolkit: ^1.53.1
   eslint: ^10.4.0
   eslint-plugin-better-tailwindcss: ^4.5.0
   eslint-plugin-command: ^3.5.2
@@ -204,6 +204,10 @@ overrides:
   '@ast-grep/napi': 'catalog:'
   '@ctrl/tinycolor': 'catalog:'
   clsx: 'catalog:'
+  css-what: ^8.1.0
+  domutils: 4.1.2
+  es-toolkit: 'catalog:'
+  parse5: ^8.1.1
   pinia: 'catalog:'
   vue: 'catalog:'
   node-forge: ^1.4.4
@@ -218,6 +222,11 @@ overrides:
   '@mapbox/node-pre-gyp@2.0.3>tar': ^8.0.2
   '@tailwindcss/typography>postcss-selector-parser': ^6.1.5
   'oxfmt>tinypool': ~2.1.2
+
+# css-select 5/6 和 cheerio-select 2 仍调用 domutils.isTag。
+# 仅复用 domhandler 的公开导出。上游改用新接口后移除此补丁。
+patchedDependencies:
+  domutils@4.1.2: scripts/patches/domutils-4.1.2.patch
 
 publicHoistPattern:
   - lefthook
