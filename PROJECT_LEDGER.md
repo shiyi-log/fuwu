@@ -2,6 +2,55 @@
 
 更新时间为 2026-12-26（UTC）。
 
+## Fuwu 0.3.4 生产升级与验收
+
+以下时间均为 2026-12-26 UTC。生产从 `0.3.2` 直接升级到 `0.3.4`。新版登录、发行查询、下载和日志索引验收通过。原标签页自动跟踪更新成功，但首次请求旧按钮脚本失败，后续刷新了页面。下文单列修复后的补测。
+
+### 发行与恢复点
+
+- [组织 PR #23](https://github.com/shiyi-work/fuwu/pull/23) 合并后，[正式版 v0.3.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.4) 固定在 `a62b399d2b876aa26efcfecf43cc115f779d0238`。[组织 CI](https://github.com/shiyi-work/fuwu/actions/runs/51927211619) 四项、[正式 CD](https://github.com/shiyi-work/fuwu/actions/runs/51927581357) 七项通过。已下载源码包、更新包和校验清单。更新包为 1,898,278 字节，SHA-256 为 `0945f58f1fb3be5a6c6efe586448a2a172086d3fef8770331f93a6701edd4b80`。
+- 发行后经[个人同步 PR #19](https://github.com/shiyi-log/fuwu/pull/19) 快进，个人、组织和本地主线当时均为 `a62b399`。个人仓库 11 条目标 Dependabot 告警均转为 `fixed`。组织仓库未启用该告警接口，未单独计数。
+- 升级前，旧版 286 个安装文件与正式包一致。首次手工备份约 832 MB。随后其他项目登记和发布改变了数据，待写入结束后于 09:41 补做约 844 MB 的最终备份。包含原版本和虚拟环境、配置及凭据、暂存区、任务状态、服务单元、两站 Nginx 配置和 SQLite 一致性快照。提交更新前再次核实无活动任务、业务表与最终备份一致。
+- 两份手工备份和更新器切换前的自动数据库备份均已做隔离恢复检查。最终手工快照与自动备份均通过 SQLite 完整性、外键和关键表摘要检查。备份目录权限为 `0700`，数据库快照为 `0600`。保留旧版恢复目录，未执行生产回滚或整桶复制。
+
+### 管理台升级与服务恢复
+
+1. 管理台核对版本及资产摘要后，于 09:52:34 仅提交一次更新，HTTP 202。原任务于 09:52:50 完成，耗时 15.71 秒，终态为 `succeeded`、100%。
+2. 原页面在 45% 进度时于 09:52:48.181、09:52:49.348 连续收到两次 502，09:52:51.540 自动读回同一任务成功。首次中断到恢复约 3.36 秒。任务跟踪期间只加载一次文档，没有手动查询、刷新或重提。
+3. 两个 HTTPS 入口和本机健康检查均返回 `0.3.4`，公网首页与正式包摘要一致。活动链接、更新清单和运行版本相符，305 个文件全部匹配，其中 247 个静态文件无缺失或额外文件。服务为 active、enabled，异常重启计数为 0，再次升级预检通过。
+
+### Nginx 历史资源修复
+
+- 旧标签页检测到新版本后，按需加载 `js/button-DgUeC9x9.js` 返回 404。旧站点在当前目录未命中时直接返回 404，后端已能从历史清单按摘要读回文件。原页面刷新后进入新版登录，未在原现场完成无刷新退出和重新登录。
+- 再次备份两个站点配置，按[历史静态资源规则](scripts/examples/fuwu-static-compat.conf)保留活动目录优先和 HTTPS 限制。仅未命中的脚本、样式交给本机服务按原指纹和摘要查找。Nginx 配置检查通过，随后平滑重载。未调整 DNS 或 CDN 配置，未将旧文件复制到活动目录。
+- 两个源站分别验证 98 个旧版独有资源，摘要均匹配，响应带 `X-Fuwu-Asset: historical` 和 `Cache-Control: no-store`。未知指纹仍返回 404。备用域名一份旧样式表曾命中缓存的 404，随后两个公网域名原始按钮和样式地址均复测为 200。
+
+### 升级后业务验收
+
+以下数据对比截至 10:08。新增登录会话和运营日志按请求核对，不要求两者总行数保持不变。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 数据与配置 | 对照最终备份，6 个项目、30 条发行、65 条制品记录、6 个渠道指针、104 条发行审计内容摘要一致。部署和安装记录、服务设置与账号授权字段一致。应用配置、凭据和服务单元未变。 |
+| 运营日志 | 保留原索引，新增 `operation_logs_created_at` 指向 `created_at`。对过期清理语句执行 `EXPLAIN QUERY PLAN`，由全表扫描变为时间索引查找。沿用 90 天保留期。6 个项目各发起一次带独立请求编号的发行查询，日志接口及数据库均匹配 6 条 HTTP 200 记录。未手工删除日志。 |
+| 登录 | 新版 Chrome 真实登录后显示 6 个授权项目，刷新后身份和项目范围一致。独立临时 API 会话注销返回 200，原会话再次访问返回 401。 |
+| 发行管理 | Heyue 发行页进入及普通刷新后，GitHub 与 stable 均为 `1.2.15`，可见 2 条已发布版本、4 条审计和运营日志。应用、数据库和对象存储均健康，30 条发行及关联制品通过对象元数据校验。 |
+| 公开下载 | 两域名均核对 6 组稳定版指针、版本列表、清单、校验文件和 8 个安装包的 HEAD。5 个较小包经两域名完整下载，3 个较大包经主站 HTTPS 源站流式校验。8 个当前安装包共 680,159,245 字节，大小及 SHA-256 全部匹配。未执行安装包或逐个下载全部历史制品。 |
+| 后台轮询 | 服务端于 09:57:55、10:02:54、10:07:54 完成三轮检查，每轮 6 个项目，失败 0。验收未主动发布、同步、回滚或部署托管项目。 |
+
+### 旧标签页无刷新退出与重新登录补测
+
+原升级标签页已刷新。补测使用两个独立的 Chrome 159 会话（1440 × 900），在生产域名下只为各自首次文档请求提供已核验的 `v0.3.2` 正式包首页。脚本、样式、登录、注销和项目查询均走线上 `0.3.4`。未修改页面代码、预载按钮脚本、切换生产版本或重启服务。
+
+| 时间 | 场景 | 首次加载旧按钮脚本的时机 | 结果 |
+| --- | --- | --- | --- |
+| 10:21 | 进入项目列表后，从用户菜单选择退出登录 | 打开退出确认框 | 确认退出后显示空密码框，重新登录并返回项目列表，全程 1 次文档加载 |
+| 10:22–10:25 | 首次 `HEAD /` 在浏览器内提供旧版本标记，下一轮定时检查读取生产真实响应 | 显示「新版本可用」提示 | 点击「取消」后正常退出并重新登录，全程 1 次文档加载 |
+
+- 两组各校验 83 次指纹资源响应，各只请求一次旧按钮脚本。Nginx 访问记录与浏览器均为 HTTP 200，历史资源响应标记及缓存策略正确。脚本 SHA-256 为 `c53ab75dfaf2651c69b8d59ab3b2e9848b2c1f45f7232ee015e6d921b4222855`，与 `0.3.2` 正式包相符。
+- 两组均按「登录 → 注销 → 重新登录」各提交一次，均返回 200。退出后回到登录页，密码为空。重登后账号、角色、权限、授权范围和 6 个项目与退出前一致。未出现页面异常或资源加载失败。验收后再注销重登会话，数据库确认 4 个临时会话全部撤销。
+- 10:26 回读时，独立的手工部署登记及相应审计已增加。补测浏览器仅允许登录和注销写请求。项目、发行、制品及指针与升级前最终备份仍一致。两组重建页补测通过，原升级页的首次失败保留为现场记录。
+
 ## 2026-12-26（UTC）Fuwu 0.3.4 发行候选
 
 - 基于组织主线 `9fd9773` 补建运营日志时间索引。已有库首次打开时创建索引，保留原数据。测试覆盖重复初始化、过期清理的查询计划及保留期边界。
@@ -10,7 +59,7 @@
 - 首次仅升级依赖时，Cheerio 选择器触发 `adapter.isTag is not a function`。采用限定版本的 pnpm 补丁从 `domhandler` 重新导出 `isTag`，ESM、CommonJS 和相关 HTML、SVG 处理检查通过。
 - Node 22.18.0 和 pnpm 10.33.0 下通过锁文件校验、331 项管理台测试、类型检查及生产构建。构建仍提示 Ant Design Vue 按钮同时使用静态和动态导入。
 - 隔离环境下版本一致性、锁文件、编译、Django、迁移和代理检查通过。后端 426 项及 522 个子测试通过，跳过两项需真实 SMTP 的测试。保留 SMTP 脚本返回值和 macOS 伪终端两项警告。
-- [发行说明](docs/releases/0.3.4.md)列出升级和回退条件。正式 CD、个人主线同步及告警关闭状态以各自的远端回读为准。未执行生产升级、真实 AWS 操作或 Heyue 验收。
+- [发行说明](docs/releases/0.3.4.md)列出升级和回退条件。此处记录候选阶段的本地验证。后续发行、生产升级和业务验收见[上线记录](#fuwu-034-生产升级与验收)。
 
 ## 2026-12-26（UTC）Fuwu 0.3.3 管理台发行候选
 
@@ -327,17 +376,17 @@
 
 | 项目 | 当前记录 |
 | --- | --- |
-| 源码版本 | 最新正式版与生产均为 `0.3.2 / 8d61cc16db20efc361dec0505d700326bb2cad66`；已通过管理台从 `0.3.1` 实际在线更新并读回成功；台账提交不改写正式标签 |
+| 源码版本 | 最新正式版与生产均为 `0.3.4 / a62b399d2b876aa26efcfecf43cc115f779d0238`。本次管理台从 `0.3.2` 直接升级，台账提交不改变发行标签。 |
 | 版本格式 | 三段数字，每段一位；`0.0.9` 后进位为 `0.1.0` |
 | 后端 | Python 3.14、uv、轻量 HTTP 服务、Django 适配器 |
 | 前端 | Vben Admin 5.7.0、Vue 3、Ant Design Vue |
 | 前端工具 | Node.js 22.18.0、pnpm 10.33.0 |
 | 业务数据 | 当前使用 SQLite；MySQL/Redis repository adapter 尚未实现 |
 | 对象存储 | 可替换接口；S3 兼容 provider 使用 AWS SigV4 |
-| 发布基线 | `v0.3.2 / 8d61cc16` 已完成组织 CI/CD、正式 Release、更新包 SHA256 独立核验和生产在线升级；Heyue `v1.2.14 / fee80950345fd1d0a145b7ab0c54f34657c5c41b` 已完成 Fuwu stable 发布和双域名匿名下载验收；真实 SMTP 仍未验收 |
+| 发布基线 | [v0.3.4 版本记录](docs/VERSION_HISTORY.md#034-运营日志索引项目接入和前端依赖2026-12-26-utc)。组织 CI/CD、正式资产摘要、生产更新、双域名下载和旧页补测均已核验。真实 SMTP 未验收。 |
 | 本机部署证据 | `0.0.4` 的 API、前端镜像已无缓存重建；Docker 配置校验通过；完整运行态仍需单独记录 |
-| 云端部署证据 | `/www/wwwroot/fuwu/current` 为 `v0.3.2 / 8d61cc16`，任务 `384e451294af717e67d608d121d00401` succeeded/100%；systemd active/enabled，健康版本、SQLite 完整性、更新器预检、自动备份和配置保持均读回通过；生产故障回滚未注入验收 |
-| 远端引用 | Fuwu `v0.3.2` 固定 `8d61cc16db20efc361dec0505d700326bb2cad66`；Heyue stable `v1.2.14` 固定 `fee80950345fd1d0a145b7ab0c54f34657c5c41b` |
+| 云端部署证据 | [生产升级与验收](#fuwu-034-生产升级与验收)记录了单次更新、服务恢复、日志索引及旧标签页补测。保留旧版恢复目录，本轮未执行回滚。 |
+| 远端引用 | [Fuwu v0.3.4](https://github.com/shiyi-work/fuwu/releases/tag/v0.3.4) 对应 `a62b399`。验收时 Heyue stable 为 `v1.2.15`，与上游正式版一致。 |
 
 ## 里程碑
 
@@ -346,7 +395,7 @@
 | M0 | Vben 基础、项目/API 文档和 CI 建立 | 已完成 |
 | M1 | Django 适配、SQLite repository、账号与项目权限 | 已完成；以当前测试结果复核 |
 | M2 | SigV4 对象存储、受保护 staging 发布、回滚和审计 | 本地实现完成；真实云存储需单独验收 |
-| M3 | 项目导航、发行管理、日志、系统设置与原项目说明读取 | 本地实现完成；浏览器验收需单独记录 |
+| M3 | 项目导航、发行管理、日志、系统设置与原项目说明读取 | 已验证生产登录、项目范围、发行查询与运营日志，详见[生产验收](#fuwu-034-生产升级与验收)。 |
 | M4 | Docker Compose 构建及健康检查 | 本机 `0.0.3` 发布基线镜像无缓存重建；API、前端和 MySQL 健康检查通过，Redis 运行中但未配置健康检查；账号登录也已本地验证 |
 | M5 | 清理公开仓库全部可达历史和发行元数据 | `main` 已对齐；`v0.0.3` 标签和 GitHub Release 已创建，云端部署仍需单独验收 |
 | M6 | GitHub 授权、远端 Release staging、根目录配置和成员管理 | 远端 staging 与成员管理本地实现完成；当前候选改为系统设置全局 PAT，接口和文档正在复核；真实 PAT、对象存储、云端部署和客户端验收仍需单独记录 |
@@ -366,7 +415,7 @@
 | 系统设置 | `GET/PATCH /api/settings`、`PATCH /api/settings/storage` | 登录查询；更改需 `settings.manage`；凭据配置还需超级管理员和安全连接 | 通用偏好、非敏感存储目标及服务端凭据配置 | 凭据未进入响应、数据库或日志 | `fuwu_service/storage_settings.py`、`release_api/urls.py`、`tests/test_storage_settings.py` |
 | GitHub 全局授权 | `/api/settings/github-authorization` | `settings.manage`；写操作需安全连接 | 校验 GitHub 账号；只返回安全身份元数据；远端 staging 按项目登记仓库使用该授权 | PAT 不进入数据库、日志或 API 响应；撤销全局授权并清除受保护凭据记录 | `fuwu_service/github_auth.py`、`fuwu_service/api.py`、`tests/test_github_authorization_api.py` |
 | Fuwu 在线更新 | `GET/POST /api/system-update`、`GET /api/system-update/jobs/{jobId}` | `fuwu.update.manage`；POST 还需 HTTPS | 查询最新正式版、提交已确认更新、读取持久任务状态；worker 校验 GitHub 包、备份 SQLite、切换版本、重启并检查版本健康，必要时恢复旧版本 | 固定上游、拒绝重定向、限制响应与归档、摘要校验；工作树不暴露下载 URL；需宿主 bootstrap | `fuwu_service/system_update.py`、`fuwu_service/api.py`、`frontend/apps/web-antd/src/views/system-update/index.vue`、`tests/test_system_update.py` |
-| 远端发行发现与自动同步 | `GET /api/release-storage/latest`、`POST /api/release-storage/sync-latest`、`POST /api/release-storage/stage-remote` | latest 查询用 `release.storage.read`；同步和 staging 用 `release.storage.publish`；均受项目范围限制 | 发行页自动读取 GitHub 正式版；发布权限用户自动下载到受保护 staging、校验并发布，跳过已导入版本和降级；`stage-remote` 仍可单独使用 | 同版本不同内容拒绝覆盖；只允许 GitHub HTTPS 域名；不返回下载 URL 或凭据 | `fuwu_service/release_service.py`、`fuwu_service/api.py`、`frontend/apps/web-antd/src/views/release-management/index.vue`、相关测试 |
+| 远端发行发现与自动同步 | `GET /api/release-storage/latest`、`POST /api/release-storage/sync-latest`、`GET /api/release-storage/sync-jobs/{jobId}`、`POST /api/release-storage/stage-remote` | 读取 latest 需要 `release.storage.read`。同步、任务查询及暂存需要 `release.storage.publish`，均受项目范围限制。 | 发行页进入和普通刷新只读。手动同步返回 202 和任务编号，查询时携带项目 ID。服务端独立轮询已启用项目。 | 相同版本不同内容拒绝覆盖。仅允许 GitHub HTTPS 来源，不返回下载地址或凭据。 | [接口说明](docs/API.md)、`fuwu_service/release_jobs.py`、`fuwu_service/release_polling.py` |
 | 更新器读取 | 对象存储 HTTPS `GET .../latest.json`；服务代理 `GET /api/downloads/{project}/{channel}/latest.json` | 匿名只读 | stable latest 指向不可变 v1 manifest；服务代理校验数据库、manifest 和指针摘要 | 客户端验证 SHA256 后暂存；latest 不缓存 | `fuwu_service/release_service.py`、`fuwu_service/server.py`、`release_api/views.py`、`tests/test_public_latest.py` |
 | Fuwu 对外下载 | `GET /api/downloads/{project}/{version}/{filename}` | 公开；仅已发布 stable 制品 | 由数据库发行记录解析 manifest、`SHA256SUMS` 和资产，再用服务端凭据流式读取；兼容 `vX.Y.Z` 版本段并归一化为数字版本 | 未发布版本、未知资产和路径遍历固定返回 404；不暴露对象存储凭据 | `fuwu_service/release_service.py`、`fuwu_service/server.py`、`release_api/views.py`、`tests/test_public_latest.py`、`tests/test_public_download.py` |
 
@@ -379,6 +428,7 @@
 
 | 日期 | 变更 | 验证状态 |
 | --- | --- | --- |
+| 2026-12-26 | [v0.3.4](docs/releases/0.3.4.md) 日志索引、接入指南与前端依赖更新 | 组织正式发行后，生产由 `0.3.2` 直接升级至 `0.3.4`。详见[生产验收](#fuwu-034-生产升级与验收)。 |
 | 2026-11-23 | 正式发布 `v0.1.1` 在线更新器与 `v0.1.2` 稳定配置路径修正；生产首次 bootstrap 后从管理台实际在线更新至 `0.1.2` | 两版精确提交 CI/CD、Release 和源码/完整更新包 SHA256 独立核验通过；`0.1.2` 后端193/158 subtests、前端82/typecheck/build通过；浏览器任务 succeeded/100%，HTTPS API、systemd、当前清单、健康版本、静态文件、数据库与自动备份、配置保持及刷新恢复读回通过；生产未故障注入验收回滚 |
 | 2026-10-23 | 增加匿名 stable `latest.json` 服务代理，严格绑定已发布数据库记录与不可变 manifest；补充 Django 与轻量 HTTP 路由 | 本地 `tests/test_public_latest.py`、`tests/test_public_download.py`、`tests/test_api.py` 共 8 passed；线上部署待从 GitHub 拉取新 revision 后复核 |
 | 2026-10-23 | 修复 GitHub Release 远端 staging 的长耗时请求：前端单独配置 15 分钟超时、代理模板 20 分钟超时；仅 408/504 或无 HTTP 状态的网络中断保留 staging 引用继续发布；项目或频道切换会丢弃旧上下文；轻量服务吞掉已断开的响应管道错误；待确认的 staging 禁止重复下载 | 后端 `115 passed, 88 subtests passed`；前端 Vitest `32 passed`、typecheck、生产构建、Django check、migration check、compileall、`git diff --check` 均通过；未将此本地候选直接当作线上部署证据 |
@@ -414,6 +464,7 @@
 
 | 日期 | 范围 | 结果 | 限制 |
 | --- | --- | --- | --- |
+| 2026-12-26 | 管理台升级、历史资源和登录 | [生产与补测记录](#fuwu-034-生产升级与验收)。升级自动恢复，Nginx 修复后两组旧页无刷新退出和重登通过。 | 补测使用正式包重建页。原升级页遇到旧脚本 404 后已刷新，未执行生产回滚。 |
 | 2026-12-22 | Fuwu `0.3.2` 生产在线升级、Heyue `v1.2.14` 迁移/发布、Nginx 分流与双域名公网下载 | Fuwu 更新任务 `384e451294af717e67d608d121d00401` succeeded/100%；`/api/runtime-status` healthy；Heyue 项目绑定、GitHub 组织读取授权、stable 指针、对象 HEAD、审计、Docker/Python 完整下载和两个 Bootstrap 在 `fuwu.ylwg.me` 与 `fuwu.1213.cc` 均通过 | 未执行 Heyue 独立全新安装或生产业务启动；未做生产故障注入回滚；SMTP 仍未验收 |
 | 2026-11-23 | Fuwu `0.1.1`、`0.1.2` 正式发布、首次宿主迁移与管理台在线更新 | 两版精确提交 CI/CD 与正式资产摘要独立核验通过；Chrome 实际创建更新任务 `9861f46ceac387b5a811072562937c51`，`0.1.1 → 0.1.2` succeeded/100%，独立 HTTPS API 同结果；current/manifest、systemd、健康版本、HTML/JS、数据库与自动备份完整性、配置保持及刷新后任务恢复均通过 | 首次 bootstrap 经 SSH 完成，后续升级由管理台真实触发；未生产故障注入验收 updater 自动回滚；SMTP 与独立 Heyue 客户端验收范围不变 |
 | 2026-10-23 | Heyue v1.0.2 远端 Fuwu 发布与公开下载 | 远端 Fuwu 从绑定 Release 下载并校验 5 个资产，发布 HTTP 201；稳定发行记录、manifest、`SHA256SUMS` 和不可变对象已写入 S3；线上服务 revision `d64a89b` 在 `127.0.0.1:8088` 提供匿名 `/api/downloads/heyue/1.0.2/...`；外部 HTTPS 对 Docker、前端、安装器、Python 和源码归档均返回 HTTP 200，大小与 SHA256 全部匹配；项目构建说明已改为 Fuwu 地址且不含 GitHub 下载 URL | S3 bucket 原生匿名 GET 仍返回 403，因此公开下载由 Fuwu 代理流式提供；未将管理员账号、PAT、AWS 密钥或其他凭据写入记录；Heyue 客户端实际安装/升级仍需独立验收 |
@@ -430,13 +481,14 @@
 
 1. 运维提供受保护 SMTP 配置与测试邮箱后，补真实投递、验证码找回与旧会话失效验收。
 2. 按部署环境维护 Cloudflare/可信代理来源列表；当前宿主已由 `fuwu-server.service` 管理并启用开机启动，今后升级继续保留任务、版本、备份及健康证据。
-3. 后续若需要关页仍自动同步或多实例部署，单独设计持久化任务、共享事务仓库与分布式锁；不把当前页面五分钟检查描述为常驻调度。
+3. 服务端已独立按五分钟间隔轮询。多实例部署前仍需验证共享任务状态、跨实例互斥和中断恢复。
 4. 独立 Heyue 全新安装验收与此前公开历史清理范围保留各自证据边界，不由本次服务升级自动宣告完成。
 
 ## 变更日志
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-26 | 补记已发布的 `v0.3.4` 生产升级、双站 Nginx 历史资源修复、业务验收及两组旧标签页补测。 |
 | 2026-12-22 | 发布 Fuwu `0.3.2` 并通过在线更新到生产；迁移 Heyue 到 `shiyi-work/heyue`，定向发布 `v1.2.14` stable，切换 `fuwu.1213.cc` 下载分流并完成双域名公网验收；独立 Heyue 业务启动仍保持未执行 |
 | 2026-11-23 | 发布 `0.1.1` 在线更新器及 `0.1.2` 配置路径修正；精确提交 CI/CD、正式资产摘要、首次生产 bootstrap 与管理台实际在线更新分别记录，生产已到 `0.1.2`；任务与刷新恢复成功，未生产故障注入验收回滚 |
 | 2026-11-16 | 完成 `0.1.0` 整合、代理修复、业务回归、CI/CD、真实 S3 隔离验证和生产升级；SMTP 未配置保留待验收，正式标签不随台账更新改写 |
