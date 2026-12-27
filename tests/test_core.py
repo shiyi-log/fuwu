@@ -84,6 +84,63 @@ class ReleaseServiceTests(unittest.TestCase):
         self.assertEqual(response2["status"], "published")
         self.assertEqual(self.service.status()["jobs"]["validation"]["status"], "validated")
 
+    def test_status_reads_audit_once_for_all_job_types(self) -> None:
+        for event, request_id, details in (
+            ("publish", "first", {"status": "published", "progress": 100}),
+            ("publish_failed", "retry", {"status": "failed", "jobId": "job-2"}),
+            ("validation", "legacy", {"progress": 80}),
+            ("deploy", "other", {"status": "succeeded"}),
+        ):
+            self.repo.audit_event(event, project_id="fuwu", version="0.0.1", channel="stable",
+                                  actor="admin", request_id=request_id, details=details)
+        with patch.object(self.repo, "list_audit", wraps=self.repo.list_audit) as list_audit:
+            jobs = self.service.status("fuwu", "stable")["jobs"]
+
+        list_audit.assert_called_once_with("fuwu", limit=500, channel="stable")
+        self.assertEqual(set(jobs), {"validation", "publish", "rollback"})
+        self.assertEqual(jobs["publish"]["requestId"], "retry")
+        self.assertEqual(jobs["publish"]["jobId"], "job-2")
+        self.assertEqual(jobs["publish"]["status"], "failed")
+        self.assertEqual(jobs["publish"]["progress"], 0)
+        self.assertIsNone(jobs["validation"]["status"])
+        self.assertEqual(jobs["validation"]["progress"], 80)
+        self.assertEqual(jobs["rollback"]["status"], "idle")
+
+    def test_releases_batch_artifacts_and_preserve_version_order_for_tied_dates(self) -> None:
+        self.repo.ensure_project("fuwu", repository="owner/fuwu")
+        published = "2026-12-01T00:00:00Z"
+        with self.repo.atomic():
+            for index in range(1001):
+                pk = f"{index:04d}"
+                version = f"1.0.{index}"
+                self.repo.save_release({
+                    "id": pk, "project_id": "fuwu", "version": version, "channel": "stable",
+                    "repository": "owner/fuwu", "tag": "v" + version, "revision": "a" * 40,
+                    "release_id": pk, "published_at": published, "digest": "b" * 64,
+                    "manifest_key": pk + "/manifest.json", "status": "published", "manifest_json": "{}",
+                }, [
+                    {"release_id": pk, "name": name, "object_key": pk + "/" + name,
+                     "size": index + 1, "sha256": "c" * 64}
+                    for name in ("z.zip", "a.tgz")
+                ])
+            self.repo.set_latest({
+                "project_id": "fuwu", "channel": "stable", "release_pk": "0500", "version": "1.0.500",
+                "digest": "b" * 64, "pointer_key": "stable/latest.json", "updated_at": published,
+            })
+        statements = []
+        self.repo.conn.set_trace_callback(statements.append)
+        try:
+            releases = self.service.releases("fuwu", "stable", verify_objects=False)
+        finally:
+            self.repo.conn.set_trace_callback(None)
+        self.assertEqual(sum("FROM latest" in sql for sql in statements), 1)
+        self.assertEqual(sum("FROM artifacts" in sql for sql in statements), 3)
+        self.assertEqual([item["version"] for item in releases], sorted(f"1.0.{i}" for i in range(1001)))
+        self.assertEqual([item["id"] for item in releases if item["latest"]], ["0500"])
+        for item in releases:
+            self.assertEqual([a["key"] for a in item["artifacts"]], [item["id"] + s for s in ("/a.tgz", "/z.zip")])
+            self.assertNotIn("objectHeadStatus", item)
+
     def test_public_verification_source_is_canonicalized(self) -> None:
         manifest = {
             "schemaVersion": 1,

@@ -940,11 +940,7 @@ class ReleaseService:
             "channel": channel,
             "projects": len(projects),
             "releases": len(releases),
-            "jobs": {
-                "validation": self._job_summary("validation", project_id, channel),
-                "publish": self._job_summary("publish", project_id, channel),
-                "rollback": self._job_summary("rollback", project_id, channel),
-            },
+            "jobs": self._job_summaries(project_id, channel),
         }
 
     def _object_heads(self, keys: list[str]) -> dict[str, Mapping[str, Any] | None]:
@@ -993,10 +989,17 @@ class ReleaseService:
         if channel is not None:
             channel = validate_channel(channel)
         records = self.repository.list_releases(project_id, channel)
+        if not records:
+            return []
+        artifacts_by_release = self.repository.list_artifacts_for_releases(release["id"] for release in records)
         release_artifacts = [
-            (release, self.repository.list_artifacts(release["id"]))
+            (release, artifacts_by_release.get(release["id"], []))
             for release in records
         ]
+        latest_by_scope = {
+            (item["project_id"], item["channel"]): item["release_pk"]
+            for item in self.repository.list_latest([project_id] if project_id is not None else None, channel)
+        }
 
         head_results = self._object_heads([
             key
@@ -1006,19 +1009,47 @@ class ReleaseService:
 
         result = []
         for release, artifacts in release_artifacts:
-            latest = self.repository.get_latest(release["project_id"], release["channel"])
-            item = {**self._public_release(release), "latest": bool(latest and latest["release_pk"] == release["id"]), "artifacts": [{"name": artifact["name"], "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]} for artifact in artifacts]}
+            item = {
+                **self._public_release(release),
+                "latest": latest_by_scope.get((release["project_id"], release["channel"])) == release["id"],
+                "artifacts": [
+                    {
+                        "name": artifact["name"],
+                        "key": artifact["object_key"],
+                        "size": artifact["size"],
+                        "sha256": artifact["sha256"],
+                    }
+                    for artifact in artifacts
+                ],
+            }
             if verify_objects:
                 verified = self._release_objects_verified(release, artifacts, head_results)
                 item["objectHeadStatus"] = "verified" if verified else "unverified"
             result.append(item)
         return result
 
-    def _job_summary(self, event_type: str, project_id: str | None = None, channel: str | None = None) -> dict[str, Any]:
+    def _job_summaries(self, project_id: str | None = None, channel: str | None = None) -> dict[str, dict[str, Any]]:
         events = self.repository.list_audit(project_id, limit=500, channel=channel)
-        matching = [event for event in events if event["event_type"] == event_type or event["event_type"] == f"{event_type}_failed"]
-        latest = matching[0] if matching else None
-        return {"status": (latest["details"].get("status") if latest else "idle"), "progress": (latest["details"].get("progress", 0) if latest else 0), "jobId": (latest["details"].get("jobId") if latest else None), "requestId": (latest["request_id"] if latest else None), "updatedAt": (latest["created_at"] if latest else None)}
+        latest: dict[str, Mapping[str, Any] | None] = dict.fromkeys(("validation", "publish", "rollback"))
+        for event in events:
+            base_type = event["event_type"].removesuffix("_failed")
+            if base_type in latest and latest[base_type] is None:
+                latest[base_type] = event
+                if all(latest.values()):
+                    break
+
+        return {name: self._job_summary_from_event(event) for name, event in latest.items()}
+
+    @staticmethod
+    def _job_summary_from_event(event: Mapping[str, Any] | None) -> dict[str, Any]:
+        details = event.get("details", {}) if event else {}
+        return {
+            "status": details.get("status") if event else "idle",
+            "progress": details.get("progress", 0),
+            "jobId": details.get("jobId"),
+            "requestId": event.get("request_id") if event else None,
+            "updatedAt": event.get("created_at") if event else None,
+        }
 
     @staticmethod
     def _public_release(value: Mapping[str, Any]) -> dict[str, Any]:

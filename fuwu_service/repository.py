@@ -76,9 +76,15 @@ class SQLiteRepository:
             """
             CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, repository TEXT NOT NULL, created_at TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', public_api TEXT NOT NULL DEFAULT '', build_instructions TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version TEXT NOT NULL, channel TEXT NOT NULL, repository TEXT NOT NULL, tag TEXT NOT NULL, revision TEXT NOT NULL, release_id TEXT NOT NULL, published_at TEXT NOT NULL, digest TEXT NOT NULL, manifest_key TEXT NOT NULL, status TEXT NOT NULL, manifest_json TEXT NOT NULL, UNIQUE(project_id, version, channel), FOREIGN KEY(project_id) REFERENCES projects(id));
+            CREATE INDEX IF NOT EXISTS releases_by_project_channel_published
+                ON releases(project_id, channel, published_at DESC, version);
             CREATE TABLE IF NOT EXISTS artifacts (release_id TEXT NOT NULL, name TEXT NOT NULL, object_key TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(release_id, name), FOREIGN KEY(release_id) REFERENCES releases(id));
             CREATE TABLE IF NOT EXISTS latest (project_id TEXT NOT NULL, channel TEXT NOT NULL, release_pk TEXT NOT NULL, version TEXT NOT NULL, digest TEXT NOT NULL, pointer_key TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id, channel), FOREIGN KEY(release_pk) REFERENCES releases(id));
             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, project_id TEXT, version TEXT, channel TEXT, actor TEXT NOT NULL, request_id TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS audit_by_project_channel_id
+                ON audit(project_id, channel, id DESC);
+            CREATE INDEX IF NOT EXISTS audit_by_channel_id
+                ON audit(channel, id DESC);
             CREATE TABLE IF NOT EXISTS idempotency (request_id TEXT PRIMARY KEY, operation TEXT NOT NULL, status_code INTEGER NOT NULL, response_json TEXT NOT NULL, created_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS deployment_jobs (
                 job_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
@@ -312,6 +318,23 @@ class SQLiteRepository:
         row = self.conn.execute("SELECT * FROM latest WHERE project_id=? AND channel=?", (project_id, channel)).fetchone()
         return dict(row) if row else None
 
+    def list_latest(self, project_ids: Iterable[str] | None = None, channel: str | None = None) -> list[dict[str, Any]]:
+        """按发行列表的项目和渠道范围一次读取指针。"""
+        predicates: list[str] = []
+        args: list[Any] = []
+        if project_ids is not None:
+            ids = sorted({project_value(validate_project_id, project_id) for project_id in project_ids})
+            if not ids:
+                return []
+            predicates.append("project_id IN (" + ",".join("?" for _ in ids) + ")")
+            args.extend(ids)
+        if channel is not None:
+            predicates.append("channel=?")
+            args.append(validate_channel(channel))
+        where = " WHERE " + " AND ".join(predicates) if predicates else ""
+        rows = self.conn.execute("SELECT project_id, channel, release_pk FROM latest" + where, args)
+        return [dict(row) for row in rows]
+
     def has_releases_or_pointers(self) -> bool:
         """存储目标全局共用，只检查是否有记录，不加载各项目的发行清单。"""
         row = self.conn.execute(
@@ -337,10 +360,31 @@ class SQLiteRepository:
         if where:
             query += " WHERE " + " AND ".join(where)
         query += " ORDER BY published_at DESC"
+        if project_id:
+            # 同一时间发布的记录保留原项目唯一索引的顺序，避免按随机发行 ID 排列。
+            query += ", version, channel"
         return [self._release_dict(row) for row in self.conn.execute(query, args)]
 
     def list_artifacts(self, release_id: str) -> list[dict[str, Any]]:
         return [dict(row) for row in self.conn.execute("SELECT * FROM artifacts WHERE release_id=? ORDER BY name", (release_id,))]
+
+    def list_artifacts_for_releases(self, release_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """分批查询制品，各版本内仍按文件名排序。"""
+        ids = sorted({str(release_id) for release_id in release_ids})
+        if not ids:
+            return {}
+        artifacts = {release_id: [] for release_id in ids}
+        # 为发行历史较长的项目限制单条 SQL 的参数数量。
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            rows = self.conn.execute(
+                "SELECT * FROM artifacts WHERE release_id IN (" + ",".join("?" for _ in chunk) + ") "
+                "ORDER BY release_id, name",
+                chunk,
+            )
+            for row in rows:
+                artifacts[row["release_id"]].append(dict(row))
+        return artifacts
 
     def deployment_by_request(self, request_id: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT job_json FROM deployment_jobs WHERE request_id=?", (request_id,)).fetchone()

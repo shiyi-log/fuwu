@@ -173,7 +173,7 @@ django.setup()
 from django.core.mail import send_mail
 from django.conf import settings
 
-def test_smtp_connection():
+def run_smtp_connection_check():
     """测试 SMTP 配置"""
     print("=" * 60)
     print("SMTP 配置测试")
@@ -228,7 +228,7 @@ def test_smtp_connection():
         return False
 
 if __name__ == "__main__":
-    success = test_smtp_connection()
+    success = run_smtp_connection_check()
     sys.exit(0 if success else 1)
 ```
 
