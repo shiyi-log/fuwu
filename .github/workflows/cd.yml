@@ -27,6 +27,8 @@ concurrency:
 jobs:
   resolve:
     name: Resolve exact source and release metadata
+    # The mirror receives the original tag and assets after publication.
+    if: github.repository == 'shiyi-work/fuwu'
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -175,6 +177,10 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [resolve, checks, package]
+    # Latest is shared by all tags and both workflow entry points.
+    concurrency:
+      group: fuwu-publish
+      cancel-in-progress: false
     if: >-
       needs.resolve.result == 'success' &&
       needs.checks.result == 'success' &&
@@ -210,7 +216,7 @@ jobs:
           test -f "dist/fuwu-update-${VERSION}.tar.gz"
           (cd dist && sha256sum --check SHA256SUMS)
 
-      - name: Create GitHub Release
+      - name: Verify draft assets before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
@@ -218,14 +224,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          notes_file="docs/releases/${RELEASE_TAG#v}.md"
-          release_notes_args=(--generate-notes)
-          if [[ -f "$notes_file" ]]; then
-            release_notes_args=(--notes-file "$notes_file")
-          fi
-          gh release create "$RELEASE_TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --target "$SOURCE_SHA" \
-            --title "$RELEASE_TAG" \
-            "${release_notes_args[@]}"
+          python3 scripts/publish_release.py
