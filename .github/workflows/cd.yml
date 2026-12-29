@@ -35,6 +35,12 @@ jobs:
       version: ${{ steps.source.outputs.version }}
       release_tag: ${{ steps.source.outputs.release_tag }}
     steps:
+      - name: Require an authorized workflow ref before building
+        if: ${{ github.repository_owner == 'shiyi-work' && !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        shell: bash
+        run: |
+          echo "::error::Select main as the workflow ref and use the release inputs for the target revision."
+          exit 1
       - name: Check out selected source
         uses: actions/checkout@v4
         with:
@@ -92,9 +98,13 @@ jobs:
       source_ref: ${{ needs.resolve.outputs.source_sha }}
       build_release_artifact: true
     permissions:
+      id-token: write
       contents: read
 
   package:
+    permissions:
+      contents: read
+      id-token: write
     name: Package source and update bundle
     needs: [resolve, checks]
     if: needs.resolve.result == 'success' && needs.checks.result == 'success'
@@ -106,9 +116,23 @@ jobs:
           ref: ${{ needs.resolve.outputs.source_sha }}
           fetch-depth: 0
 
-      - name: Download the CI frontend build
-        uses: actions/download-artifact@v4
+      - name: Load only the artifact action from this workflow revision
+        if: ${{ github.repository == 'shiyi-work/fuwu' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          path: .artifact-tool
+          sparse-checkout: .github/actions/s3-artifact
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download the CI frontend build
+        if: ${{ github.repository == 'shiyi-work/fuwu' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: ./.artifact-tool/.github/actions/s3-artifact
+        with:
+          operation: download
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           name: fuwu-frontend-dist
           path: ci-frontend
 
@@ -167,8 +191,13 @@ jobs:
           (cd dist && sha256sum --check SHA256SUMS)
 
       - name: Upload release packages
-        uses: actions/upload-artifact@v4
+        if: ${{ github.repository == 'shiyi-work/fuwu' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: ./.artifact-tool/.github/actions/s3-artifact
         with:
+          operation: upload
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           name: fuwu-release-${{ needs.resolve.outputs.source_sha }}
           path: dist/
           if-no-files-found: error
@@ -188,6 +217,7 @@ jobs:
       needs.resolve.outputs.release_tag != ''
     runs-on: ubuntu-latest
     permissions:
+      id-token: write
       contents: write
     steps:
       - name: Check out exact source
@@ -196,9 +226,23 @@ jobs:
           ref: ${{ needs.resolve.outputs.source_sha }}
           fetch-depth: 0
 
-      - name: Download release packages
-        uses: actions/download-artifact@v4
+      - name: Load only the artifact action from this workflow revision
+        if: ${{ github.repository == 'shiyi-work/fuwu' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          path: .artifact-tool
+          sparse-checkout: .github/actions/s3-artifact
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download release packages
+        if: ${{ github.repository == 'shiyi-work/fuwu' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+        uses: ./.artifact-tool/.github/actions/s3-artifact
+        with:
+          operation: download
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           name: fuwu-release-${{ needs.resolve.outputs.source_sha }}
           path: dist
 
