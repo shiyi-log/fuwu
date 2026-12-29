@@ -21,7 +21,7 @@ from .errors import ReleaseError
 from .github_releases import discover_latest_release, discover_releases_after, stage_remote_release
 from .object_store import ObjectStore, S3ObjectStore
 from .projects import normalize_repository, validate_project_id
-from .repository import SQLiteRepository
+from .repository import RepositoryHistory, SQLiteRepository, release_source_digest
 from .runtime_config import release_sync_directory
 from .staging import read_staging_bundle
 from .validation import (
@@ -33,6 +33,7 @@ from .validation import (
     safe_digest,
     safe_relative_path,
     validate_channel,
+    validate_manifest,
     validate_version,
 )
 
@@ -104,25 +105,28 @@ class ReleaseService:
         release = self.repository.get_release(project, version, "stable")
         if not release or release.get("status") != "published":
             raise ReleaseError("object_not_found", "download object was not found", 404)
+        self._verify_manifest_binding(release, registered)
         if name == "manifest.json":
             body = json_bytes(release["manifest"])
             return {"name": name, "key": release["manifest_key"], "size": len(body), "sha256": safe_digest(body), "body": body}
-        artifacts = {item["name"]: item for item in self.repository.list_artifacts(release["id"])}
-        artifact = artifacts.get(name)
+        rows = self.repository.list_artifacts(release["id"])
+        self._verify_artifact_index(release, rows)
+        artifact = next((item for item in rows if item["name"] == name), None)
         if not artifact:
             raise ReleaseError("object_not_found", "download object was not found", 404)
         return {"name": name, "key": artifact["object_key"], "size": artifact["size"], "sha256": artifact["sha256"]}
 
     def deployment_artifact(self, project: str, channel: str, version: str, name: str, *,
-                            verify_storage: bool = False) -> dict[str, Any]:
+                            verify_storage: bool = False, repository: SQLiteRepository | None = None) -> dict[str, Any]:
         """按指定渠道的已发布记录定位单个制品，不读取或移动 latest 指针。"""
-        registered = self.repository.get_project(project)
+        repo = self.repository if repository is None else repository
+        registered = repo.get_project(project)
         if not registered or not registered["active"]:
             raise ReleaseError("project_not_found", "project was not found", 404)
-        release = self.repository.get_release(project, validate_version(version), validate_channel(channel))
+        release = repo.get_release(project, validate_version(version), validate_channel(channel))
         if not release or release["status"] != "published":
             raise ReleaseError("release_not_found", "published release was not found", 404)
-        artifact = next((item for item in self.repository.list_artifacts(release["id"]) if item["name"] == name), None)
+        artifact = next((item for item in repo.list_artifacts(release["id"]) if item["name"] == name), None)
         if not artifact or name in {"manifest.json", "SHA256SUMS"} or artifact["size"] <= 0:
             raise ReleaseError("invalid_deploy_artifact", "deployment artifact is invalid", 422)
         immutable, _, _ = self._keys(project, version, channel)
@@ -201,6 +205,7 @@ class ReleaseService:
             if release.get("status") != "published":
                 continue
             try:
+                self._verify_manifest_binding(release, registered)
                 version = validate_version(release["version"])
                 key = tuple(int(part) for part in version.split("."))
             except (ReleaseError, KeyError, TypeError, ValueError):
@@ -238,6 +243,12 @@ class ReleaseService:
             version = validate_version(release["version"])
             _, key, _ = self._keys(project, version, release["channel"])
             repository = project_value(normalize_repository, registered["repository"])
+            # A source change authorizes only the exact rows verified at migration.
+            # Publication and discovery still require the current project source.
+            if release.get("original_repository") is not None:
+                repository = release["original_repository"]
+                if release_source_digest(release) != release["source_digest"]:
+                    raise ReleaseError("storage_verification_failed", "historical release changed", 502)
             valid = (
                 release["project_id"] == project
                 and release["manifest_key"] == key
@@ -259,14 +270,15 @@ class ReleaseService:
             raise ReleaseError("storage_verification_failed", "immutable manifest verification failed", 502)
 
     def _verified_manifest(self, release: Mapping[str, Any], registered: Mapping[str, Any], *,
-                           verify_artifacts: bool = False) -> bytes:
+                           verify_artifacts: bool = False,
+                           artifacts: list[dict[str, Any]] | None = None) -> bytes:
         """对照登记信息、发行记录和存储原文，确保读取和回滚使用同一份清单。"""
         self._verify_manifest_binding(release, registered)
         key = release["manifest_key"]
         manifest = release["manifest"]
         expected = json_bytes(manifest)
         if verify_artifacts:
-            verified = self._release_objects_verified(release)
+            verified = self._release_objects_verified(release, artifacts)
         else:
             verified = self._head_matches(self.store.head_object(key), safe_digest(expected), len(expected))
         if not verified:
@@ -362,6 +374,59 @@ class ReleaseService:
             self.repository.audit_event("project_updated", project_id=project["id"], version=None, channel=None, actor=actor, request_id=request_id, details={"status": "updated", "changed_fields": sorted(request), "active": project["active"]})
             return 200, project
 
+    def _verify_artifact_index(self, release: Mapping[str, Any], artifacts: list[dict[str, Any]]) -> None:
+        """Even an object with the right digest must belong to this immutable prefix."""
+        prefix, _, _ = self._keys(release["project_id"], release["version"], release["channel"])
+        try:
+            manifest = release["manifest"]
+            entries = _asset_entries(manifest["assets"])
+            sums = manifest["checksums"]
+            expected = {e["name"]: (e["key"], e["sha256"], e["size"]) for e in entries}
+            indexed = {a["name"]: (a["object_key"], a["sha256"], a["size"]) for a in artifacts}
+            sums_key, sums_digest, _ = indexed.pop("SHA256SUMS")
+            valid = (
+                len(expected) == len(entries)
+                and len(indexed) + 1 == len(artifacts)
+                and indexed == expected
+                and all(key == f"{prefix}/{name}" for name, (key, _, _) in indexed.items())
+                and {name: value[1] for name, value in expected.items()} == sums["entries"]
+                and sums_key == sums["key"] == f"{prefix}/SHA256SUMS"
+                and sums_digest == sums["sha256"]
+            )
+        except (ReleaseError, KeyError, TypeError):
+            valid = False
+        if not valid:
+            raise ReleaseError("storage_verification_failed", "release artifact index mismatch", 502)
+
+    def _verified_repository_history(self, project: Mapping[str, Any]) -> RepositoryHistory:
+        """Check storage without holding a SQLite writer transaction. Never write objects."""
+        try:
+            history = self.repository.repository_history(project["id"])
+        except (ValueError, TypeError):
+            raise ReleaseError("storage_verification_failed", "invalid release history", 502) from None
+        releases = {r["id"]: r for r in history.releases}
+        channels = {r["channel"] for r in history.releases}
+        if (not channels <= CHANNELS or channels != {p["channel"] for p in history.pointers}
+                or any(r["status"] != "published" for r in history.releases)):
+            raise ReleaseError("project_repository_migration_conflict", "inconsistent release history", 409)
+        for release in history.releases:
+            validate_manifest(release["manifest"], {"project": project["id"], "version": release["version"]})
+            self._verified_manifest(release, project, verify_artifacts=True, artifacts=history.artifacts[release["id"]])
+        for pointer in history.pointers:
+            channel = pointer["channel"]
+            release = releases.get(pointer["release_pk"])
+            if (not release or release["channel"] != channel or release["version"] != pointer["version"]
+                    or release["digest"] != pointer["digest"]):
+                raise ReleaseError("project_repository_migration_conflict", "inconsistent channel pointer", 409)
+            _, manifest_key, pointer_key = self._keys(project["id"], release["version"], channel)
+            expected = self._latest_pointer(
+                release["manifest"], manifest_key, safe_digest(json_bytes(release["manifest"])), channel=channel,
+            )
+            snapshot = self._pointer_snapshot(pointer_key)
+            if pointer["pointer_key"] != pointer_key or not snapshot or snapshot["body"] != json_bytes(expected):
+                raise ReleaseError("storage_verification_failed", "latest pointer verification failed", 502)
+        return history
+
     def migrate_project_repository(
         self,
         project_id: str,
@@ -370,25 +435,37 @@ class ReleaseService:
         *,
         actor: str,
         request_id: str,
+        preserve_history: bool = False,
     ) -> tuple[int, dict[str, Any]]:
-        """Perform an explicit source migration before the first publication."""
-        with self.mutation(wait=False), self.repository.atomic():
-            project = self.repository.migrate_project_repository(project_id, from_repository, to_repository)
-            current = normalize_repository(project["repository"])
-            requested = normalize_repository(to_repository)
-            self.repository.audit_event(
-                "project_repository_migrated",
-                project_id=project["id"],
-                version=None,
-                channel=None,
-                actor=actor,
-                request_id=request_id,
-                details={
-                    "status": "already_migrated" if current == normalize_repository(from_repository) else "migrated",
-                    "from_repository": normalize_repository(from_repository),
-                    "to_repository": requested,
-                },
-            )
+        """Move the current source, optionally pinning already published releases."""
+        if type(preserve_history) is not bool:
+            raise ReleaseError("invalid_project_repository_migration", "preserve_history must be boolean", 422)
+        with self.mutation(wait=False):
+            original, target = self.repository.migration_target(project_id, from_repository, to_repository)
+            source = project_value(normalize_repository, original["repository"])
+            if preserve_history and source == target:
+                raise ReleaseError("project_repository_migration_conflict", "source and target are identical", 409)
+            history = self._verified_repository_history(original) if preserve_history else None
+            with self.repository.atomic():
+                project = self.repository.migrate_project_repository(
+                    project_id, from_repository, to_repository, verified=history,
+                )
+                self.repository.audit_event(
+                    "project_repository_migrated",
+                    project_id=project_id,
+                    version=None,
+                    channel=None,
+                    actor=actor,
+                    request_id=request_id,
+                    details={
+                        "status": "already_migrated" if source == target else "migrated",
+                        "from_repository": source,
+                        "to_repository": project["repository"],
+                        "preserve_history": preserve_history,
+                        "release_count": len(history.releases) if history else 0,
+                        "channels": [row["channel"] for row in history.pointers] if history else [],
+                    },
+                )
             return 200, project
 
     @staticmethod
@@ -575,6 +652,9 @@ class ReleaseService:
         store; it is intentionally not accepted as part of ``request``.
         """
         with self.mutation():
+            # Authorization may have looked up the repository before a concurrent migration.
+            if project_id is not None:
+                self._sync_project(project_id, request.get("repository"))
             return self._stage_remote_release(request, actor=actor, request_id=request_id,
                                               github_token=github_token, project_id=project_id)
 
@@ -654,7 +734,7 @@ class ReleaseService:
             raise ReleaseError("project_not_found", "project was not found", 404)
         if not registered["active"]:
             raise ReleaseError("project_inactive", "project is inactive", 403)
-        if registered["repository"].lower() != repository:
+        if project_value(normalize_repository, registered["repository"]) != repository:
             raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
         return project_id, repository
 
@@ -966,12 +1046,9 @@ class ReleaseService:
         if artifacts is None:
             artifacts = self.repository.list_artifacts(release["id"])
         manifest = release["manifest"]
-        checksums = manifest.get("checksums") if isinstance(manifest, Mapping) else None
-        if not isinstance(checksums, Mapping) or not isinstance(checksums.get("entries"), Mapping):
-            return False
-        # 单独核对清单列出的制品集合，避免数据库缺少一行时剩余对象仍全部通过。
-        expected = {**checksums["entries"], "SHA256SUMS": checksums.get("sha256")}
-        if expected != {item["name"]: item["sha256"] for item in artifacts}:
+        try:
+            self._verify_artifact_index(release, artifacts)
+        except ReleaseError:
             return False
         if heads is None:
             heads = self._object_heads([release["manifest_key"], *(item["object_key"] for item in artifacts)])

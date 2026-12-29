@@ -57,7 +57,7 @@
 | `GET`、`POST` | `/api/projects` | 已登录查询；创建需 `projects.manage` 和全项目范围 | 200、201 |
 | `GET` | `/api/projects/{id}` | 项目范围 | 200 |
 | `PATCH` | `/api/projects/{id}` | `projects.manage` 和项目范围 | 200 |
-| `POST` | `/api/projects/{id}/repository-migration` | `projects.manage`、超级管理员、全项目范围及安全连接；项目不得已有发行或渠道指针 | 200 |
+| `POST` | `/api/projects/{id}/repository-migration` | `projects.manage`、超级管理员、全项目范围及安全连接；有发行历史时需显式传入 `preserve_history: true` | 200 |
 | `GET`、`POST`、`DELETE` | `/api/settings/github-authorization` | `settings.manage`；写入需安全连接 | 200 |
 | `POST` | `/api/settings/github-authorization/check` | `settings.manage`；需安全连接 | 200 |
 | `GET` | `/api/releases` | `release.storage.read` 和项目范围 | 200 |
@@ -132,9 +132,21 @@
 
 `id`、`name` 和 `repository` 必填。`id` 为 1 至 63 位小写 slug，允许点、下划线和连字符，不允许路径遍历。名称去除首尾空白后为 1 至 120 个字符；说明、公共 API 和构建方式文本最长各 12,000 个字符。`repository` 接受 `owner/repo` 或不含凭据、查询参数、片段的 GitHub HTTPS 地址。
 
-`PATCH /api/projects/{id}` 可更新非空的 `name`、`description`、`public_api`、`build_instructions` 和布尔 `active`。仓库绑定创建后不可修改，已有发行记录不会随项目说明变更而改写。
+`PATCH /api/projects/{id}` 可更新非空的 `name`、`description`、`public_api`、`build_instructions` 和布尔 `active`。普通编辑不能改变仓库绑定或已有发行记录。
 
-项目绑定仓库在普通 `PATCH` 中保持不变。首次发行前需要迁移仓库时，超级管理员可在安全连接上调用 `POST /api/projects/{id}/repository-migration`，请求体必须为 `{"from_repository":"old-owner/old-repo","to_repository":"new-owner/new-repo"}`。服务端会核对当前绑定，拒绝重复注册的目标仓库，并拒绝已经存在发行记录或渠道指针的项目。迁移会写入 `project_repository_migrated` 审计事件，不会上传制品或改变 stable 指针。
+只有具有全项目范围和 `projects.manage` 权限的超级管理员可通过安全连接调用 `POST /api/projects/{id}/repository-migration`。旧版请求只传 `from_repository`、`to_repository`，仅允许没有发行记录和渠道指针的项目。有历史时须显式确认保留来源。
+
+```json
+{
+  "from_repository": "old-owner/demo",
+  "to_repository": "new-owner/demo",
+  "preserve_history": true
+}
+```
+
+- 仅接受上述字段。`preserve_history` 必须是布尔值，省略等同于 `false`。仓库名不区分大小写，可带一层 `.git` 后缀。当前来源不符、目标已登记给其他项目、保留历史时来源相同、写锁忙或历史不一致会拒绝操作。
+- 服务核验所有渠道的已发布记录、清单原文、制品索引、对象 HEAD 摘要和大小、渠道指针。通过后，在同一个 SQLite 事务内复查快照、固定每个历史版本的原始来源与摘要、更新项目并写入 `project_repository_migrated`。成功返回 200 和更新后的项目。审计含操作者、服务端请求 ID、规范化的新旧仓库、保留标志、发行数与渠道。
+- 不自动同步或回填新仓库，不写对象或移动指针。新版本只能来自当前登记仓库。旧版读取、下载、部署和回滚继续核对其原始仓库。项目经历多次迁移时，首次固定的版本来源保持不变。回滚版本不会切换仓库。见[迁移和回退步骤](DEPLOYMENT.md#已有发行历史的仓库迁移)。
 
 `GET /api/projects/{id}/documentation` 按当前账号的项目范围直接读取项目绑定 GitHub 仓库的根目录 README，并返回 `project`、`repository`、`path`、`sha`、`content` 和安全的 `sourceUrl` 元数据。公开仓库可以通过服务端的 `FUWU_PUBLIC_GITHUB_REPOSITORIES` 指定匿名读取。其他项目沿用已配置的全局 GitHub 授权。响应不包含授权令牌，README 也不写入 Fuwu 项目记录。读取失败时返回固定的 `github_documentation_not_found`、`github_documentation_unavailable`、`github_documentation_invalid` 或 `github_documentation_too_large` 错误，不回显 GitHub 响应正文，也不会回退到数据库中的旧说明。
 
@@ -396,8 +408,8 @@ Heyue 的匿名安装契约不依赖独立的 `install.tar.gz` 或 GitHub 下载
 | 401 | `unauthorized` | 会话无效、过期或认证失败 |
 | 403 | `forbidden` | 权限或项目范围不足 |
 | 404 | `not_found`、`project_not_found`、`release_not_found`、`github_documentation_not_found` | 目标或绑定仓库 README 不存在 |
-| 409 | `release_conflict`、`release_mutation_in_progress`、`release_sync_in_progress`、`immutable_object_conflict`、`idempotency_conflict`、`project_repository_mismatch` | 发行、对象、幂等或项目仓库绑定冲突 |
-| 422 | `invalid_query`、`invalid_manifest`、`invalid_publish_request`、`invalid_storage_settings`、`invalid_github_token`、`github_token_invalid`、`github_repository_access_denied`、`remote_checksum_mismatch` | 请求、授权或发行数据无效 |
+| 409 | `release_conflict`、`release_mutation_in_progress`、`release_sync_in_progress`、`immutable_object_conflict`、`idempotency_conflict`、`project_repository_mismatch`、`project_repository_migration_conflict`、`project_repository_conflict` | 发行、对象、幂等或项目仓库绑定冲突 |
+| 422 | `invalid_query`、`invalid_project_repository_migration`、`invalid_manifest`、`invalid_publish_request`、`invalid_storage_settings`、`invalid_github_token`、`github_token_invalid`、`github_repository_access_denied`、`remote_checksum_mismatch` | 请求、授权或发行数据无效 |
 | 502 | `storage_verification_failed`、`remote_release_unavailable`、`github_unavailable`、`github_documentation_unavailable`、`github_documentation_too_large` | 对象校验未通过、GitHub 服务不可用或 README 超过读取上限 |
 | 503 | `pointer_reconciliation_required`、`credential_storage_unavailable` | 指针需人工核对或凭据安全存储不可用 |
 

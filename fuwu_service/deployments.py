@@ -329,9 +329,10 @@ def list_deployment_records(
         )
 
 
-def _artifact(service: ReleaseService, job: Mapping[str, Any], *, verify: bool = False) -> dict[str, Any]:
+def _artifact(service: ReleaseService, job: Mapping[str, Any], *, verify: bool = False,
+              repository: SQLiteRepository | None = None) -> dict[str, Any]:
     artifact = service.deployment_artifact(job["project"], job["channel"], job["version"], job["artifact"],
-                                           verify_storage=verify)
+                                           verify_storage=verify, repository=repository)
     if "sha256" in job and (artifact["sha256"], artifact["size"]) != (job["sha256"], job["size"]):
         raise ReleaseError("storage_verification_failed", "artifact changed", 502)
     return artifact
@@ -356,7 +357,9 @@ def queue_deployment(service: ReleaseService, body: Mapping[str, Any], *, actor:
                     raise ReleaseError("idempotency_conflict", "request identifier is already bound", 409)
                 return _reconcile(repo, previous)
             target, imported = _target(repo, fields)
-            artifact = _artifact(service, fields)
+            # This transaction already holds SQLite's writer lock. Never wait on
+            # a second connection that could itself be waiting for that lock.
+            artifact = _artifact(service, fields, repository=repo)
             try:
                 worker_lock = ExitStack()
                 worker_lock.enter_context(_target_lock(target.id))

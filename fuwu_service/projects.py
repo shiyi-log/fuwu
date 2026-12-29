@@ -32,8 +32,10 @@ def normalize_repository(value: Any) -> str:
         if parsed.netloc.lower() != "github.com" or parsed.query or parsed.fragment or parsed.username or parsed.password:
             raise ProjectInputError("invalid_repository", "repository is invalid")
         value = parsed.path.removeprefix("/")
-    if value.endswith(".git"):
+    if value.lower().endswith(".git"):
         value = value[:-4]
+        if value.lower().endswith(".git"):
+            raise ProjectInputError("invalid_repository", "repository is invalid")
     parts = value.split("/")
     if len(parts) != 2 or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part) or ".." in part or part.endswith(".") for part in parts):
         raise ProjectInputError("invalid_repository", "repository is invalid")

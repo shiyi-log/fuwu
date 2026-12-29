@@ -4,14 +4,44 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
 
 from .errors import ReleaseError
 from .projects import normalize_repository, project_create_values, project_update_values, validate_project_id
-from .validation import now_iso, project_value, validate_channel
+from .validation import json_bytes, now_iso, project_value, safe_digest, validate_channel
+
+
+class RepositoryHistory(NamedTuple):
+    releases: list[dict[str, Any]]
+    pointers: list[dict[str, Any]]
+    artifacts: dict[str, list[dict[str, Any]]]
+
+
+def release_source_digest(release: Mapping[str, Any]) -> str:
+    """Bind an exception to this exact release, never to a whole former repository."""
+    return safe_digest(json_bytes({k: release[k] for k in (
+        "id", "project_id", "channel", "version", "repository", "digest", "manifest_key", "manifest",
+    )}))
+
+
+_RELEASE_QUERY = (
+    "SELECT r.*, b.original_repository, b.source_digest FROM releases r "
+    "LEFT JOIN release_source_bindings b ON b.release_pk=r.id"
+)
+
+
+def _serialized(method):
+    """Keep reads of source, bindings and audit outside another thread's transaction."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._transaction_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class SQLiteRepository:
@@ -19,6 +49,7 @@ class SQLiteRepository:
 
     def __init__(self, path: str | Path = ":memory:", *, migrate: bool = True):
         self.path = str(path)
+        self._transaction_lock = threading.RLock()
         self._atomic_depth = 0
         # HTTP 线程和部署任务会并发读同一连接，不能复用尚在取行的预编译语句。
         self.conn = sqlite3.connect(self.path, check_same_thread=False, cached_statements=0, timeout=30)
@@ -58,24 +89,30 @@ class SQLiteRepository:
         Object storage is a separate system: callers must compensate its writes
         if this transaction fails. The service serializes mutations per process.
         """
-        if self._atomic_depth:
-            raise RuntimeError("nested repository transaction")
-        self.conn.execute("BEGIN IMMEDIATE")
-        self._atomic_depth = 1
-        try:
-            yield
-            self.conn.commit()
-        except BaseException:
-            self.conn.rollback()
-            raise
-        finally:
-            self._atomic_depth = 0
+        with self._transaction_lock:
+            if self._atomic_depth:
+                raise RuntimeError("nested repository transaction")
+            self.conn.execute("BEGIN IMMEDIATE")
+            self._atomic_depth = 1
+            try:
+                yield
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+            finally:
+                self._atomic_depth = 0
 
     def _migrate(self) -> None:
         self.conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, repository TEXT NOT NULL, created_at TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', public_api TEXT NOT NULL DEFAULT '', build_instructions TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS releases (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, version TEXT NOT NULL, channel TEXT NOT NULL, repository TEXT NOT NULL, tag TEXT NOT NULL, revision TEXT NOT NULL, release_id TEXT NOT NULL, published_at TEXT NOT NULL, digest TEXT NOT NULL, manifest_key TEXT NOT NULL, status TEXT NOT NULL, manifest_json TEXT NOT NULL, UNIQUE(project_id, version, channel), FOREIGN KEY(project_id) REFERENCES projects(id));
+            CREATE TABLE IF NOT EXISTS release_source_bindings (
+                release_pk TEXT PRIMARY KEY NOT NULL REFERENCES releases(id),
+                original_repository TEXT NOT NULL,
+                source_digest TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS releases_by_project_channel_published
                 ON releases(project_id, channel, published_at DESC, version);
             CREATE TABLE IF NOT EXISTS artifacts (release_id TEXT NOT NULL, name TEXT NOT NULL, object_key TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(release_id, name), FOREIGN KEY(release_id) REFERENCES releases(id));
@@ -220,6 +257,7 @@ class SQLiteRepository:
         result["active"] = bool(result["active"])
         return result
 
+    @_serialized
     def get_project(self, project_id: str) -> dict[str, Any] | None:
         project_id = project_value(validate_project_id, project_id)
         row = self.conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -249,38 +287,64 @@ class SQLiteRepository:
         self._commit()
         return self.get_project(project_id)
 
-    def migrate_project_repository(self, project_id: str, from_repository: str, to_repository: str) -> dict[str, Any]:
-        """Change a project source only when its release history is empty.
-
-        Repository identity is immutable during ordinary project edits. This
-        explicit migration path protects published objects and prevents two
-        project rows from silently sharing a source repository.
-        """
-        project_id = project_value(validate_project_id, project_id)
-        from_repository = project_value(normalize_repository, from_repository)
-        to_repository = project_value(normalize_repository, to_repository)
+    def migration_target(self, project_id: str, from_repository: str, to_repository: str) -> tuple[dict[str, Any], str]:
+        source = project_value(normalize_repository, from_repository)
+        target = project_value(normalize_repository, to_repository)
         project = self.get_project(project_id)
         if project is None:
             raise ReleaseError("project_not_found", "project was not found", 404)
-        current_repository = project_value(normalize_repository, project["repository"])
-        if current_repository != from_repository:
+        if project_value(normalize_repository, project["repository"]) != source:
             raise ReleaseError("project_repository_mismatch", "repository does not match registered project", 409)
-        if self.conn.execute("SELECT 1 FROM releases WHERE project_id=? LIMIT 1", (project_id,)).fetchone():
-            raise ReleaseError("project_repository_migration_conflict", "published releases prevent repository migration", 409)
-        if self.conn.execute("SELECT 1 FROM latest WHERE project_id=? LIMIT 1", (project_id,)).fetchone():
-            raise ReleaseError("project_repository_migration_conflict", "channel pointers prevent repository migration", 409)
-        if current_repository == to_repository:
-            return project
-        duplicate = self.conn.execute(
-            "SELECT id FROM projects WHERE lower(repository)=? AND id<>? LIMIT 1",
-            (to_repository, project_id),
-        ).fetchone()
-        if duplicate:
-            raise ReleaseError("project_repository_conflict", "repository is already registered to another project", 409)
-        self.conn.execute("UPDATE projects SET repository=? WHERE id=?", (to_repository, project_id))
-        self._commit()
+        # Older builds could persist repeated ".GIT" suffixes. Collapse those
+        # aliases only for conflict detection, never for accepting new input.
+        others = self.conn.execute("SELECT repository FROM projects WHERE id<>?", (project_id,))
+        for row in others:
+            stored = row["repository"]
+            while stored.lower().endswith(".git.git"):
+                stored = stored[:-4]
+            if project_value(normalize_repository, stored) == target:
+                raise ReleaseError("project_repository_conflict", "repository is already registered to another project", 409)
+        return project, target
+
+    def repository_history(self, project_id: str) -> RepositoryHistory:
+        releases = self.list_releases(project_id)
+        pointers = self.conn.execute("SELECT * FROM latest WHERE project_id=? ORDER BY channel", (project_id,))
+        artifacts = self.list_artifacts_for_releases(r["id"] for r in releases)
+        return RepositoryHistory(releases, [dict(row) for row in pointers], artifacts)
+
+    @_serialized
+    def migrate_project_repository(
+        self, project_id: str, from_repository: str, to_repository: str,
+        *, verified: RepositoryHistory | None = None,
+    ) -> dict[str, Any]:
+        """Recheck the preflight snapshot under the same write transaction as the audit."""
+        if not self._atomic_depth:
+            raise RuntimeError("repository migration requires a transaction")
+        project, target = self.migration_target(project_id, from_repository, to_repository)
+        if verified is None:
+            if self.conn.execute(
+                "SELECT 1 FROM releases WHERE project_id=? UNION ALL SELECT 1 FROM latest WHERE project_id=? LIMIT 1",
+                (project_id, project_id),
+            ).fetchone():
+                raise ReleaseError("project_repository_migration_conflict", "project has release history", 409)
+        else:
+            # Python treats 1, 1.0 and True as equal. A manifest digest does not.
+            current = self.repository_history(project_id)
+            if verified != current or any(
+                json_bytes(before["manifest"]) != json_bytes(after["manifest"])
+                for before, after in zip(verified.releases, current.releases, strict=True)
+            ):
+                raise ReleaseError("project_repository_migration_conflict", "release history changed", 409)
+            self.conn.executemany(
+                "INSERT INTO release_source_bindings(release_pk, original_repository, source_digest) VALUES(?,?,?)",
+                ((r["id"], project_value(normalize_repository, r["repository"]), release_source_digest(r))
+                 for r in verified.releases if r["original_repository"] is None),
+            )
+        if project_value(normalize_repository, project["repository"]) != target:
+            self.conn.execute("UPDATE projects SET repository=? WHERE id=?", (target, project_id))
         return self.get_project(project_id)
 
+    @_serialized
     def list_projects(self, project_ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
         if project_ids is None:
             rows = self.conn.execute("SELECT * FROM projects ORDER BY id")
@@ -291,12 +355,14 @@ class SQLiteRepository:
             rows = self.conn.execute("SELECT * FROM projects WHERE id IN (" + ",".join("?" for _ in ids) + ") ORDER BY id", ids)
         return [self._project_dict(row) for row in rows]
 
+    @_serialized
     def get_release(self, project_id: str, version: str, channel: str) -> dict[str, Any] | None:
-        row = self.conn.execute("SELECT * FROM releases WHERE project_id=? AND version=? AND channel=?", (project_id, version, channel)).fetchone()
+        row = self.conn.execute(_RELEASE_QUERY + " WHERE project_id=? AND version=? AND channel=?", (project_id, version, channel)).fetchone()
         return self._release_dict(row) if row else None
 
+    @_serialized
     def get_release_by_id(self, release_pk: str) -> dict[str, Any] | None:
-        row = self.conn.execute("SELECT * FROM releases WHERE id=?", (release_pk,)).fetchone()
+        row = self.conn.execute(_RELEASE_QUERY + " WHERE r.id=?", (release_pk,)).fetchone()
         return self._release_dict(row) if row else None
 
     def save_release(self, value: Mapping[str, Any], artifacts: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -349,8 +415,9 @@ class SQLiteRepository:
         )
         return [row["version"] for row in rows]
 
+    @_serialized
     def list_releases(self, project_id: str | None = None, channel: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM releases"
+        query = _RELEASE_QUERY
         args: list[Any] = []
         where = []
         if project_id:
@@ -522,6 +589,7 @@ class SQLiteRepository:
         )
         return [dict(row) for row in rows]
 
+    @_serialized
     def list_audit(self, project_id: str | None = None, limit: int = 100, channel: str | None = None) -> list[dict[str, Any]]:
         predicates, args = [], []
         if project_id is not None:
@@ -539,6 +607,7 @@ class SQLiteRepository:
             output.append(item)
         return output
 
+    @_serialized
     def audit_event(self, event_type: str, *, project_id: str | None, version: str | None, channel: str | None, actor: str, request_id: str, details: Mapping[str, Any]) -> None:
         # Details are intentionally supplied by the service after sensitive fields have been removed.
         self.conn.execute("INSERT INTO audit(event_type,project_id,version,channel,actor,request_id,details_json,created_at) VALUES (?,?,?,?,?,?,?,?)", (event_type, project_id, version, channel, actor, request_id, json.dumps(details, sort_keys=True), now_iso()))

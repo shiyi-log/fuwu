@@ -53,6 +53,12 @@ uv run --frozen --all-extras pytest -q tests/test_deployment_records.py
 uv run --frozen --all-extras pytest -q tests/test_api.py::DjangoApiTests::test_auth_health_and_publish_routes
 ```
 
+运行仓库来源迁移回归。测试使用临时 SQLite、内存对象存储和模拟 GitHub、SSH，覆盖权限与审计、并发读取、跨渠道多次切换、旧版下载与部署、回滚、失败重试及备份恢复。
+
+```bash
+uv run --frozen --all-extras pytest -q tests/test_api.py tests/test_release_integrity.py tests/test_migrated_release_flows.py
+```
+
 运行安装、部署和 SSH 回执的离线回归测试。
 
 ```bash
@@ -83,6 +89,8 @@ git diff --check
 ```bash
 python3 scripts/check_deployment.py
 ```
+
+脚本通过 `docker cp` 复制测试文件和仓库内的 Nginx 配置，不要求 Colima 共享宿主机路径。Python 测试镜像需要 OpenSSL，临时 TLS 私钥仅保存在一次性卷内，边缘代理只读挂载。可加 `--api-image <本地测试镜像>` 检查真实 API 的临时数据库和合成制品。
 
 公开发行接口需要分别验证 `GET` 和 `HEAD` 的状态码、响应类型、长度、缓存策略和 `X-Fuwu-SHA256`。生产域名的匿名检查只能证明当前线上入口状态，不能替代本地回归测试。
 

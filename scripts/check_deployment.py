@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the shipped Nginx configuration without publishing any host ports.
 
-Requires Docker and openssl. Uses disposable containers/network and a mock
+Requires Docker and openssl in the Python image. Uses disposable containers/network and a mock
 upstream; does not access service data, SMTP, AWS, or production configuration.
 """
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import secrets
 from pathlib import Path
 import subprocess
@@ -137,7 +136,7 @@ server {
   listen 80;
   listen 443 ssl;
   ssl_certificate /fixtures/cert.pem;
-  ssl_certificate_key /fixtures/key.pem;
+  ssl_certificate_key /tls/key.pem;
   resolver 127.0.0.11 valid=1s ipv6=off;
   location / {
     set $upstream http://frontend:80;
@@ -164,34 +163,53 @@ def main() -> None:
     args = parser.parse_args()
     name = "fuwu-proxy-check-" + uuid.uuid4().hex[:10]
     containers: list[str] = []
-    network_created = False
+    network_created = volume_created = False
     with tempfile.TemporaryDirectory(prefix=name) as directory:
         fixture = Path(directory)
         (fixture / "upstream.py").write_text(UPSTREAM)
         (fixture / "client.py").write_text(CLIENT)
         (fixture / "edge.conf").write_text(EDGE)
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-keyout", str(fixture / "key.pem"), "-out", str(fixture / "cert.pem"),
-            "-subj", "/CN=edge", "-addext", "subjectAltName=DNS:edge,DNS:realedge")
-        os.chmod(fixture / "key.pem", 0o600)
         try:
             run("docker", "network", "create", "--internal", name)
             network_created = True
-            def launch(suffix: str, image: str, extra: list[str], command: list[str] | None = None) -> str:
+            # The daemon may be in a VM with no access to the host's checkout or
+            # temp directory. Keep the disposable TLS key on a separate volume.
+            run("docker", "volume", "create", name)
+            volume_created = True
+            cert = run("docker", "run", "--rm", "--network", "none", "-v", f"{name}:/tls",
+                       args.python_image, "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                       "-nodes", "-days", "1", "-keyout", "/tls/key.pem", "-subj", "/CN=edge",
+                       "-addext", "subjectAltName=DNS:edge,DNS:realedge")
+            (fixture / "cert.pem").write_text(cert.stdout)
+
+            def launch(suffix: str, image: str, extra: list[str], command: list[str] | None = None,
+                       *, config: Path | None = None, client: bool = False) -> str:
                 container = name + "-" + suffix
+                run("docker", "create", "--name", container, "--network", name,
+                    "--network-alias", suffix, *extra, image, *(command or []))
                 containers.append(container)
-                run("docker", "run", "-d", "--name", container, "--network", name,
-                    "--network-alias", suffix, "-v", f"{fixture}:/fixtures:ro", *extra,
-                    image, *(command or []))
+                run("docker", "cp", str(fixture), f"{container}:/fixtures")
+                if config:
+                    run("docker", "cp", str(config), f"{container}:/etc/nginx/conf.d/default.conf")
+                    if suffix in ("frontend", "realfrontend"):
+                        script = ROOT / "frontend/scripts/deploy/15-fuwu-trusted-proxies.sh"
+                        run("docker", "cp", str(script), f"{container}:/docker-entrypoint.d/{script.name}")
+                if client:
+                    result = run("docker", "start", "--attach", container)
+                    if run("docker", "wait", container).stdout.strip() != "0":
+                        raise RuntimeError(f"{suffix} failed: {result.stderr.strip()}")
+                    print(result.stdout.strip())
+                else:
+                    run("docker", "start", container)
                 return container
+
             launch("api", args.python_image, [], ["python", "/fixtures/upstream.py"])
-            edge = launch("edge", args.nginx_image, ["-v", f"{fixture / 'edge.conf'}:/etc/nginx/conf.d/default.conf:ro"])
+            tls = ["-v", f"{name}:/tls:ro"]
+            edge = launch("edge", args.nginx_image, tls, config=fixture / "edge.conf")
             ip = json.loads(run("docker", "inspect", edge).stdout)[0]["NetworkSettings"]["Networks"][name]["IPAddress"]
             frontend = launch("frontend", args.nginx_image, [
                 "-e", f"FUWU_TRUSTED_PROXY_CIDRS={ip}/32",
-                "-v", f"{ROOT / 'frontend/nginx.conf'}:/etc/nginx/conf.d/default.conf:ro",
-                "-v", f"{ROOT / 'frontend/scripts/deploy/15-fuwu-trusted-proxies.sh'}:/docker-entrypoint.d/15-fuwu-trusted-proxies.sh:ro",
-            ])
+            ], config=ROOT / "frontend/nginx.conf")
             # Bounded readiness check; every container remains on an isolated Docker network.
             for attempt in range(30):
                 result = run("docker", "exec", frontend, "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz", check=False)
@@ -201,11 +219,7 @@ def main() -> None:
                     raise RuntimeError("isolated Nginx did not become healthy")
                 time.sleep(0.5)
             run("docker", "exec", frontend, "nginx", "-t")
-            client = name + "-client"
-            containers.append(client)
-            result = run("docker", "run", "--rm", "--name", client, "--network", name,
-                         "-v", f"{fixture}:/fixtures:ro", args.python_image, "python", "/fixtures/client.py")
-            print(result.stdout.strip())
+            launch("client", args.python_image, [], ["python", "/fixtures/client.py"], client=True)
             if args.api_image:
                 probe = fixture / "staging" / "probe"
                 probe.mkdir(mode=0o700, parents=True)
@@ -229,20 +243,14 @@ def main() -> None:
                 ], ["sh", "/app/scripts/start_api.sh"])
                 (fixture / "real-nginx.conf").write_text((ROOT / "frontend/nginx.conf").read_text().replace("api:8000", "realapi:8000"))
                 (fixture / "real-edge.conf").write_text(EDGE.replace("frontend:80", "realfrontend:80"))
-                real_edge = launch("realedge", args.nginx_image, ["-v", f"{fixture / 'real-edge.conf'}:/etc/nginx/conf.d/default.conf:ro"])
+                real_edge = launch("realedge", args.nginx_image, tls, config=fixture / "real-edge.conf")
                 real_ip = json.loads(run("docker", "inspect", real_edge).stdout)[0]["NetworkSettings"]["Networks"][name]["IPAddress"]
                 launch("realfrontend", args.nginx_image, [
                     "-e", f"FUWU_TRUSTED_PROXY_CIDRS={real_ip}/32",
-                    "-v", f"{fixture / 'real-nginx.conf'}:/etc/nginx/conf.d/default.conf:ro",
-                    "-v", f"{ROOT / 'frontend/scripts/deploy/15-fuwu-trusted-proxies.sh'}:/docker-entrypoint.d/15-fuwu-trusted-proxies.sh:ro",
-                ])
+                ], config=fixture / "real-nginx.conf")
                 (fixture / "real-client.py").write_text(REAL_CLIENT)
-                real_client = name + "-real-client"
-                containers.append(real_client)
-                result = run("docker", "run", "--rm", "--name", real_client, "--network", name,
-                             "-e", "PROBE_PUBLISH_TOKEN=" + publish_token,
-                             "-v", f"{fixture}:/fixtures:ro", args.python_image, "python", "/fixtures/real-client.py")
-                print(result.stdout.strip())
+                launch("real-client", args.python_image, ["-e", "PROBE_PUBLISH_TOKEN=" + publish_token],
+                       ["python", "/fixtures/real-client.py"], client=True)
             # Invalid entries cannot inject Nginx directives into the trust include.
             result = run("docker", "exec", "-e", "FUWU_TRUSTED_PROXY_CIDRS=0.0.0.0/0;evil", frontend,
                          "sh", "/docker-entrypoint.d/15-fuwu-trusted-proxies.sh", check=False)
@@ -252,6 +260,8 @@ def main() -> None:
         finally:
             for container in reversed(containers):
                 run("docker", "rm", "-f", container, check=False)
+            if volume_created:
+                run("docker", "volume", "rm", name, check=False)
             if network_created:
                 run("docker", "network", "rm", name, check=False)
 

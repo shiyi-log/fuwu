@@ -230,16 +230,19 @@ def handle_api(service: ReleaseService, rbac: RBAC, *, method: str, path: str,
             else:
                 rbac.require(authorization, "projects.manage")
                 _, permissions = rbac.authenticate(authorization)
-                if "superadmin" not in permissions:
+                if "superadmin" not in permissions or rbac.project_scope(authorization) is not None:
                     raise ReleaseError("forbidden", "permission denied", 403)
                 if not request_secure:
                     raise ReleaseError("secure_transport_required", "secure connection is required", 400)
-                if set(body) != {"from_repository", "to_repository"}:
+                required = {"from_repository", "to_repository"}
+                preserve_history = body.get("preserve_history", False)
+                if set(body) not in (required, required | {"preserve_history"}) or type(preserve_history) is not bool:
                     raise ReleaseError("invalid_project_repository_migration", "repository migration request is invalid", 422)
                 code, response = service.migrate_project_repository(
                     project_id,
                     body["from_repository"],
                     body["to_repository"],
+                    preserve_history=preserve_history,
                     actor=actor,
                     request_id=request_id,
                 )
